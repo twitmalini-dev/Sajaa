@@ -29,7 +29,7 @@ interface StepTwoBelongingsProps {
   items: BelongingItem[];
   onChangeItems: (next: BelongingItem[]) => void;
   onBack: () => void;
-  onGenerate: () => void;
+  onGenerate: (itemsOverride?: BelongingItem[]) => void;
 }
 
 const CATEGORY_TABS: Array<{ id: ItemCategory; label: string; hint: string }> = [
@@ -252,17 +252,66 @@ export function StepTwoBelongings({
     onChangeItems(items.filter((item) => item.id !== id));
   };
 
+  const buildPendingCustomItem = (existingItems: BelongingItem[]): BelongingItem | null => {
+    const trimmed = customLabel.trim();
+    if (!trimmed && customPhotos.length === 0) return null;
+
+    const wFt = parseOptionalInt(customWFt, 50);
+    const wIn = parseOptionalInt(customWIn, 11);
+    const dFt = parseOptionalInt(customDFt, 50);
+    const dIn = parseOptionalInt(customDIn, 11);
+    const hFt = parseOptionalInt(customHFt, 20);
+    const hIn = parseOptionalInt(customHIn, 11);
+
+    const sameCategoryCount = existingItems.filter((i) => i.category === activeTab).length + 1;
+    const autoLabel =
+      activeTab === 'artwork'
+        ? `Artwork piece ${sameCategoryCount}`
+        : activeTab === 'soft_furnishing'
+        ? `Soft furnishing ${sameCategoryCount}`
+        : `Furniture piece ${sameCategoryCount}`;
+
+    return {
+      id: createId('item'),
+      category: activeTab,
+      label: trimmed || autoLabel,
+      widthFt: wFt,
+      widthIn: wIn,
+      depthFt: dFt,
+      depthIn: dIn,
+      heightFt: hFt,
+      heightIn: hIn,
+      isPreset: false,
+      photoDataUrl: customPhotos[0] ?? null,
+      photoDataUrls: customPhotos,
+    };
+  };
+
   const handleSubmit = () => {
+    if (isUploadingCustom) {
+      setValidationError('Still preparing your photos — please try again in a second.');
+      return;
+    }
     if (room.photos.length === 0) {
       setValidationError('Your room photo is missing. Please go back to Step 1 and add at least 1 photo.');
       return;
     }
-    if (items.length === 0) {
+
+    const pendingItem = buildPendingCustomItem(items);
+    const itemsToSubmit = pendingItem ? [...items, pendingItem] : items;
+
+    if (itemsToSubmit.length === 0) {
       setValidationError('Add at least one piece — or attach a photo of something you are bringing — so we can arrange your room.');
       return;
     }
+
+    if (pendingItem) {
+      onChangeItems(itemsToSubmit);
+      resetCustomForm();
+    }
+
     setValidationError(null);
-    onGenerate();
+    onGenerate(itemsToSubmit);
   };
 
   const categoryIcon = (cat: ItemCategory) => {
@@ -560,6 +609,12 @@ export function StepTwoBelongings({
               <span>Add item</span>
             </button>
           </div>
+
+          {customPhotos.length > 0 && (
+            <p className="text-[12px] text-charcoal-muted">
+              Photos ready — click <span className="font-medium text-charcoal">Add item</span> to add another piece, or <span className="font-medium text-sage">See my makeover</span> to include {customPhotos.length === 1 ? 'it' : 'them'} right now.
+            </p>
+          )}
 
           {uploadError && (
             <p role="alert" className="text-[13px] text-terracotta-deep">

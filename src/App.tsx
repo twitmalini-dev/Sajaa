@@ -78,8 +78,13 @@ export default function App() {
     setDraft((prev) => ({ ...prev, items: nextItems }));
   };
 
-  const runMakeover = async (overrideRoom?: RoomState) => {
+  const runMakeover = async (
+    overrideRoom?: RoomState,
+    overrideItems?: BelongingItem[],
+    editNote?: string
+  ) => {
     const roomToUse = overrideRoom ?? draft.room;
+    const itemsToUse = overrideItems ?? draft.items;
     setView('studio');
     setStudioStep(3);
     setIsGenerating(true);
@@ -95,7 +100,8 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           room: roomToUse,
-          items: draft.items,
+          items: itemsToUse,
+          ...(editNote?.trim() ? { editNote: editNote.trim() } : {}),
         }),
         signal: controller.signal,
       });
@@ -128,11 +134,17 @@ export default function App() {
         clearanceFlags: Array.isArray(data.clearanceFlags) ? data.clearanceFlags : [],
         generatedAt: data.generatedAt || new Date().toISOString(),
         generatedWithPaint: Boolean(data.generatedWithPaint),
+        usedItemPhotoCount:
+          typeof data.usedItemPhotoCount === 'number' ? data.usedItemPhotoCount : undefined,
+        usedItemPhotoLabels: Array.isArray(data.usedItemPhotoLabels)
+          ? data.usedItemPhotoLabels
+          : undefined,
       };
 
       setDraft((prev) => ({
         ...prev,
         room: roomToUse,
+        items: itemsToUse,
         latestResult: nextResult,
       }));
     } catch (err) {
@@ -220,7 +232,7 @@ export default function App() {
                 setStudioStep(1);
                 window.scrollTo({ top: 0, behavior: 'smooth' });
               }}
-              onGenerate={() => void runMakeover()}
+              onGenerate={(nextItems) => void runMakeover(undefined, nextItems)}
             />
           )}
 
@@ -233,6 +245,11 @@ export default function App() {
               error={generationError}
               onTogglePaintAndRegenerate={handleTogglePaintAndRegenerate}
               onRegenerate={() => void runMakeover()}
+              onApplyEditNote={(note) => void runMakeover(undefined, undefined, note)}
+              onEditRoom={() => {
+                setStudioStep(1);
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
               onAdjustItems={() => {
                 setStudioStep(2);
                 window.scrollTo({ top: 0, behavior: 'smooth' });

@@ -8,7 +8,7 @@ import {
   RefreshCw,
   RotateCcw,
 } from 'lucide-react';
-import { formatFtIn } from '../lib/storage';
+import { formatFtIn, getItemPhotos } from '../lib/storage';
 import type { BelongingItem, MakeoverResult, RoomState } from '../types';
 import { BeforeAfterSlider } from './BeforeAfterSlider';
 
@@ -20,6 +20,8 @@ interface StepThreeMakeoverProps {
   error: string | null;
   onTogglePaintAndRegenerate: (nextAllowPaint: boolean) => void;
   onRegenerate: () => void;
+  onApplyEditNote: (editNote: string) => void;
+  onEditRoom: () => void;
   onAdjustItems: () => void;
   onStartNewRoom: () => void;
 }
@@ -39,11 +41,14 @@ export function StepThreeMakeover({
   error,
   onTogglePaintAndRegenerate,
   onRegenerate,
+  onApplyEditNote,
+  onEditRoom,
   onAdjustItems,
   onStartNewRoom,
 }: StepThreeMakeoverProps) {
   const [messageIdx, setMessageIdx] = useState(0);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [editNote, setEditNote] = useState('');
 
   useEffect(() => {
     if (!isGenerating) {
@@ -58,6 +63,9 @@ export function StepThreeMakeover({
 
   const primaryPhotoUrl = room.photos[0]?.dataUrl ?? '';
   const artworkCount = items.filter((i) => i.category === 'artwork').length;
+  const photographedItems = items
+    .map((item) => ({ item, photos: getItemPhotos(item) }))
+    .filter((entry) => entry.photos.length > 0);
   const lengthStr = formatFtIn(room.lengthFt, room.lengthIn);
   const widthStr = formatFtIn(room.widthFt, room.widthIn);
   const hasRoomDims = Boolean(lengthStr && widthStr);
@@ -127,11 +135,19 @@ export function StepThreeMakeover({
             </button>
             <button
               type="button"
-              onClick={onAdjustItems}
-              className="inline-flex items-center gap-2 border border-sand-border bg-linen hover:bg-oatmeal/50 text-charcoal text-[15px] font-medium px-6 py-3 rounded-[12px] transition-colors cursor-pointer"
+              onClick={onEditRoom}
+              className="inline-flex items-center gap-2 border border-sand-border bg-linen hover:bg-oatmeal/50 text-charcoal text-[15px] font-medium px-5 py-3 rounded-[12px] transition-colors cursor-pointer"
             >
               <ArrowLeft className="w-4 h-4" aria-hidden="true" />
-              <span>Back to my items</span>
+              <span>Edit room</span>
+            </button>
+            <button
+              type="button"
+              onClick={onAdjustItems}
+              className="inline-flex items-center gap-2 border border-sand-border bg-linen hover:bg-oatmeal/50 text-charcoal text-[15px] font-medium px-5 py-3 rounded-[12px] transition-colors cursor-pointer"
+            >
+              <ArrowLeft className="w-4 h-4" aria-hidden="true" />
+              <span>Edit items</span>
             </button>
             {!confirmReset ? (
               <button
@@ -189,14 +205,30 @@ export function StepThreeMakeover({
           </h1>
         </div>
 
-        <button
-          type="button"
-          onClick={onRegenerate}
-          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-[10px] border border-sand-border bg-ivory hover:bg-oatmeal/50 text-charcoal text-[14px] font-medium transition-colors cursor-pointer self-start md:self-auto whitespace-nowrap"
-        >
-          <RefreshCw className="w-4 h-4 text-sage" aria-hidden="true" />
-          <span>Regenerate makeover</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5 self-start md:self-auto">
+          <button
+            type="button"
+            onClick={onEditRoom}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-[10px] border border-sand-border bg-ivory hover:bg-oatmeal/50 text-charcoal text-[14px] font-medium transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <span>Edit room</span>
+          </button>
+          <button
+            type="button"
+            onClick={onAdjustItems}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-[10px] border border-sand-border bg-ivory hover:bg-oatmeal/50 text-charcoal text-[14px] font-medium transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <span>Edit items</span>
+          </button>
+          <button
+            type="button"
+            onClick={onRegenerate}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-[10px] bg-sage hover:bg-sage-hover text-white text-[14px] font-medium transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <RefreshCw className="w-4 h-4" aria-hidden="true" />
+            <span>Regenerate</span>
+          </button>
+        </div>
       </div>
 
       {/* CORE FEATURE: Full-width 2-column desktop layout */}
@@ -223,6 +255,80 @@ export function StepThreeMakeover({
               </p>
             </div>
           )}
+
+          {photographedItems.length > 0 && (
+            <div className="bg-oatmeal/35 border border-sand-border/70 rounded-[12px] p-3.5 space-y-2.5">
+              <p className="text-[12px] font-medium text-charcoal">
+                Referenced from your uploaded photos ({photographedItems.reduce((sum, e) => sum + e.photos.length, 0)})
+              </p>
+              <div className="flex flex-wrap gap-2.5">
+                {photographedItems.map(({ item, photos }) => (
+                  <div
+                    key={item.id}
+                    className="flex items-center gap-2 bg-ivory border border-sand-border/80 rounded-[10px] pr-2.5 p-1"
+                  >
+                    <img
+                      src={photos[0]}
+                      alt={item.label}
+                      referrerPolicy="no-referrer"
+                      className="w-10 h-10 rounded-[7px] object-cover border border-sand-border/60 shrink-0"
+                    />
+                    <div className="min-w-0">
+                      <p className="text-[12px] font-medium text-charcoal truncate max-w-[140px]">
+                        {item.label}
+                      </p>
+                      {photos.length > 1 && (
+                        <p className="text-[11px] text-charcoal-muted tabular-nums">
+                          {photos.length} angles
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Direct edit request form */}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const trimmed = editNote.trim();
+              if (!trimmed) return;
+              onApplyEditNote(trimmed);
+              setEditNote('');
+            }}
+            className="bg-ivory border border-sand-border rounded-[12px] p-4 shadow-warm-soft space-y-2.5"
+          >
+            <label
+              htmlFor="makeover-edit-note"
+              className="block text-[14px] font-medium text-charcoal"
+            >
+              Want to tweak this layout?
+            </label>
+            <div className="flex flex-col sm:flex-row gap-2.5">
+              <input
+                id="makeover-edit-note"
+                type="text"
+                maxLength={600}
+                value={editNote}
+                onChange={(e) => setEditNote(e.target.value)}
+                placeholder="e.g., Move the sofa closer to the window, turn the rug sideways…"
+                className="flex-1 h-11 px-3.5 rounded-[10px] border border-sand-border bg-linen/70 text-[14px] text-charcoal focus:border-sage focus:bg-ivory transition-colors"
+              />
+              <button
+                type="submit"
+                disabled={!editNote.trim()}
+                className="inline-flex items-center justify-center gap-2 px-5 h-11 rounded-[10px] bg-sage hover:bg-sage-hover disabled:opacity-50 disabled:cursor-not-allowed text-white text-[14px] font-medium transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Apply edit</span>
+              </button>
+            </div>
+            <p className="text-[12px] text-charcoal-muted">
+              Keeps your uploaded room and furniture photos — or use Edit room / Edit items above to swap photos or sizes.
+            </p>
+          </form>
         </div>
 
         {/* Right: Plain-English placement tips + paint toggle */}
@@ -445,11 +551,20 @@ export function StepThreeMakeover({
         <div className="flex flex-wrap items-center gap-3">
           <button
             type="button"
+            onClick={onEditRoom}
+            className="inline-flex items-center gap-2 px-5 py-3 rounded-[12px] border border-sand-border bg-ivory hover:bg-oatmeal/50 text-charcoal text-[15px] font-medium transition-colors cursor-pointer"
+          >
+            <ArrowLeft className="w-4 h-4" aria-hidden="true" />
+            <span>Edit room</span>
+          </button>
+
+          <button
+            type="button"
             onClick={onAdjustItems}
             className="inline-flex items-center gap-2 px-5 py-3 rounded-[12px] border border-sand-border bg-ivory hover:bg-oatmeal/50 text-charcoal text-[15px] font-medium transition-colors cursor-pointer"
           >
             <ArrowLeft className="w-4 h-4" aria-hidden="true" />
-            <span>Adjust my items</span>
+            <span>Edit items</span>
           </button>
 
           <button

@@ -80,6 +80,8 @@ export interface MakeoverResult {
   clearanceFlags: ClearanceFlag[];
   generatedAt: string;
   generatedWithPaint: boolean;
+  usedItemPhotoCount?: number;
+  usedItemPhotoLabels?: string[];
 }
 
 export interface SajaaDraft {

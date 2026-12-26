@@ -58,6 +58,7 @@ export interface MakeoverRequestPayload {
     photos: RoomPhotoPayload[];
   };
   items: ItemPayload[];
+  editNote?: string;
 }
 
 export interface MakeoverPlan {
@@ -95,7 +96,7 @@ export interface MakeoverHandlerResult {
 }
 
 const DEFAULT_OPENROUTER_TEXT_MODEL = 'google/gemini-helium';
-const DEFAULT_OPENROUTER_IMAGE_MODEL = 'google/gemini-3.1-flash-lite-image';
+const DEFAULT_OPENROUTER_IMAGE_MODEL = 'google/gemini-3.1-flash-image';
 
 function getAiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -498,11 +499,15 @@ function validateRequest(
     });
   }
 
+  const editNote =
+    typeof payload.editNote === 'string' ? payload.editNote.trim().slice(0, 600) : '';
+
   return {
     ok: true,
     data: {
       room: payload.room,
       items: normalizedItems,
+      editNote: editNote || undefined,
     },
   };
 }
@@ -513,14 +518,19 @@ function buildPlanInstructions(args: {
   roomDimensionsText: string;
   artworkCount: number;
   photographedItemLabels: string[];
+  editNote?: string;
 }): string {
-  const { room, itemsSummaryText, roomDimensionsText, artworkCount, photographedItemLabels } = args;
+  const { room, itemsSummaryText, roomDimensionsText, artworkCount, photographedItemLabels, editNote } = args;
   const inventoryInstruction =
     photographedItemLabels.length > 0
       ? `array with one entry for each item that has attached photo(s) (${photographedItemLabels.map((l) => `"${l}"`).join(', ')}). Each entry: { "itemLabel": exact item name, "visualDescription": 1 dense, objective sentence describing strictly what is visible in that item's photo(s) — exact color/shade, fabric or material texture, wood/metal tone, silhouette, cushion/back/arm/leg style, pattern, frame style, and distinctive hardware/details. Ignore the background of the item photo.`
       : 'empty array [] since no item photos were attached.';
 
-  return `${roomDimensionsText}\n\nBelongings the renter is bringing:\n${itemsSummaryText}\n\nReturn a single valid JSON object with these exact keys:
+  const editNoteBlock = editNote
+    ? `\n\nRenter's requested change for this revision: "${editNote}"\nFollow this change closely in placementTips, clearanceFlags (note if it causes any issue), and layoutImagePrompt.`
+    : '';
+
+  return `${roomDimensionsText}\n\nBelongings the renter is bringing:\n${itemsSummaryText}${editNoteBlock}\n\nReturn a single valid JSON object with these exact keys:
 1. "visualInventory": ${inventoryInstruction}
 2. "placementTips": array of 3 to 5 warm, plain-English strings explaining where to place each item in THIS specific room photo and why (walkway clearance in inches/feet, natural light, focal point, keeping existing pieces working together).
 3. "paintSuggestion": ${
@@ -543,9 +553,11 @@ function buildImageEditPrompt(args: {
   room: MakeoverRequestPayload['room'];
   itemsSummaryText: string;
   selectedItemPhotos: SelectedItemPhotoEntry[];
+  referenceMapLines: string[];
   parsedPlan: MakeoverPlan;
+  editNote?: string;
 }): string {
-  const { room, itemsSummaryText, selectedItemPhotos, parsedPlan } = args;
+  const { room, itemsSummaryText, selectedItemPhotos, referenceMapLines, parsedPlan, editNote } = args;
   const paintInstruction =
     room.allowPaint &&
     parsedPlan.paintSuggestion?.hasSuggestion &&
@@ -562,7 +574,7 @@ function buildImageEditPrompt(args: {
   const photographedLabels = selectedItemPhotos.map((entry) => `"${entry.item.label}"`);
   const copyDirective =
     photographedLabels.length > 0
-      ? `STRICT OBJECT FIDELITY (HIGHEST PRIORITY): You MUST cut out and place the exact photographed object(s) shown in the labeled reference photos above (${photographedLabels.join(', ')}) into the base room photo. Preserve every item's exact color, fabric/upholstery, wood grain/tone, metal finish, cushion count, silhouette, legs, arms, frame, and pattern verbatim. Do NOT ignore any photographed piece, do NOT blend two items together, do NOT copy the old background/floor/walls from the item reference photos, and do NOT substitute generic stock or invented lookalike furniture.`
+      ? `STRICT OBJECT FIDELITY (HIGHEST PRIORITY): Place the EXACT real-world object(s) shown in the numbered reference images (${photographedLabels.join(', ')}) inside IMAGE 1 (the base room photo). Copy every photographed piece's exact color, fabric/upholstery, wood grain/tone, metal finish, cushion count, silhouette, legs, arms, frame, and pattern verbatim. Do NOT ignore or skip any photographed piece, do NOT blend two items together, do NOT copy the old background/floor/walls from the item reference photos, and do NOT substitute generic stock or invented lookalike furniture.`
       : '';
 
   const hasRoomDims =
@@ -570,11 +582,14 @@ function buildImageEditPrompt(args: {
     toTotalInches(room.widthFt, room.widthIn) > 0;
   const roomDimsLine = hasRoomDims
     ? `ROOM DIMENSIONS: ${formatFtIn(room.lengthFt, room.lengthIn)} × ${formatFtIn(room.widthFt, room.widthIn)}, ceiling ${formatFtIn(room.heightFt, room.heightIn ?? 0)}. Respect realistic real-world scale.`
-    : `ROOM SCALE: Exact dimensions were not entered — match realistic real-world proportions directly from the BASE ROOM PHOTO's architecture (door frames, windows, baseboards, and floor planks) and the uploaded item photos.`;
+    : `ROOM SCALE: Exact dimensions were not entered — match realistic real-world proportions directly from IMAGE 1's architecture (door frames, windows, baseboards, and floor planks) and the uploaded item photos.`;
 
   return [
-    `TASK: Create a realistic edited photograph of the BASE ROOM PHOTO showing the renter's existing belongings arranged inside that exact room.`,
-    `ARCHITECTURE LOCK: Keep the exact same camera angle, lens perspective, ceiling, flooring, doors, closets, windows, radiators/vents, outlets, trim, and natural daylight direction from the BASE ROOM PHOTO. Do not widen the room or alter structural walls.`,
+    `TASK: Create a realistic edited photograph of IMAGE 1 (the BASE ROOM PHOTO) showing the renter's existing belongings arranged inside that exact room.`,
+    referenceMapLines.length > 0
+      ? `REFERENCE IMAGE MAP:\n${referenceMapLines.join('\n')}`
+      : '',
+    `ARCHITECTURE LOCK: Keep the exact same camera angle, lens perspective, ceiling, flooring, doors, closets, windows, radiators/vents, outlets, trim, and natural daylight direction from IMAGE 1. Do not widen the room or alter structural walls.`,
     paintInstruction,
     roomDimsLine,
     copyDirective,
@@ -582,8 +597,9 @@ function buildImageEditPrompt(args: {
       ? `EXACT VISUAL DETAILS OF UPLOADED PIECES (MUST MATCH):\n${inventoryLines.join('\n')}`
       : '',
     `ALL ITEMS TO PLACE:\n${itemsSummaryText}`,
+    editNote ? `REQUESTED REVISION FROM RENTER (MUST APPLY): ${editNote}` : '',
     parsedPlan.layoutImagePrompt ? `ARRANGEMENT PLAN: ${parsedPlan.layoutImagePrompt}` : '',
-    `REALISM: Natural soft shadows under furniture and rugs, realistic floor contact, accurate perspective aligned to the room's vanishing points, matching the BASE ROOM PHOTO's white balance and film grain. Do not add extra unrequested major furniture, do not cover doors/windows/radiators, and include no text, labels, or watermarks.`,
+    `REALISM: Natural soft shadows under furniture and rugs, realistic floor contact, accurate perspective aligned to IMAGE 1's vanishing points, matching IMAGE 1's white balance and film grain. Do not add extra unrequested major furniture, do not cover doors/windows/radiators, and include no text, labels, or watermarks.`,
   ]
     .filter(Boolean)
     .join('\n\n');
@@ -598,7 +614,13 @@ async function runWithOpenRouter(args: {
   roomDimensionsText: string;
   aspectRatio: SupportedAspectRatio;
   artworkCount: number;
-}): Promise<{ parsedPlan: MakeoverPlan; afterImageUrl: string }> {
+  editNote?: string;
+}): Promise<{
+  parsedPlan: MakeoverPlan;
+  afterImageUrl: string;
+  usedItemPhotoCount: number;
+  usedItemPhotoLabels: string[];
+}> {
   const rawKey = process.env.OPENROUTER_API_KEY || '';
   const apiKey = rawKey
     .replace(/[\u200B-\u200D\uFEFF]/g, '')
@@ -663,6 +685,7 @@ async function runWithOpenRouter(args: {
       roomDimensionsText: args.roomDimensionsText,
       artworkCount: args.artworkCount,
       photographedItemLabels: planItemPhotos.map((entry) => entry.item.label),
+      editNote: args.editNote,
     }),
   });
 
@@ -704,36 +727,46 @@ async function runWithOpenRouter(args: {
   const parsedPlan = parseJsonLeniently(rawPlanText);
 
   // Step 2: Real After room makeover image via OpenRouter
-  const selectedItemPhotos = selectItemPhotosRoundRobin(args.items, 8);
+  const selectedItemPhotos = selectItemPhotosRoundRobin(args.items, 12);
+  const referenceMapLines: string[] = ['IMAGE 1: Base room photo to edit'];
+  let imageNumber = 1;
+
   const imageContent: Array<
     | { type: 'text'; text: string }
     | { type: 'image_url'; image_url: { url: string } }
   > = [
     {
       type: 'text',
-      text: 'BASE ROOM PHOTO (edit THIS exact room; keep architecture, walls, floors, windows, doors, lighting direction, and camera angle locked):',
+      text: 'IMAGE 1 — BASE ROOM PHOTO (edit THIS exact room; keep architecture, walls, floors, windows, doors, lighting direction, and camera angle locked):',
     },
     { type: 'image_url', image_url: { url: args.primaryPhoto.fullUrl } },
   ];
 
   for (const entry of selectedItemPhotos) {
     const sizeNote = entry.sizeText ? ` (${entry.sizeText})` : '';
-    const countLabel =
-      entry.photos.length > 1 ? `${entry.photos.length} angle photos` : 'photo';
-    imageContent.push({
-      type: 'text',
-      text: `EXACT OBJECT TO COPY AND PLACE — "${entry.item.label}"${sizeNote}: Copy this exact piece's color, material, shape, cushions, legs, and details from the following ${countLabel} (ignore its old background; do NOT substitute a generic lookalike):`,
-    });
     for (const photo of entry.photos) {
-      if (entry.photos.length > 1) {
-        imageContent.push({
-          type: 'text',
-          text: `"${entry.item.label}" — angle ${photo.angleIndex} of ${entry.photos.length}:`,
-        });
-      }
+      imageNumber++;
+      const angleLabel =
+        entry.photos.length > 1 ? ` (angle ${photo.angleIndex} of ${entry.photos.length})` : '';
+      referenceMapLines.push(
+        `IMAGE ${imageNumber}: "${entry.item.label}"${sizeNote}${angleLabel} — copy this exact object verbatim into IMAGE 1`
+      );
+      imageContent.push({
+        type: 'text',
+        text: `IMAGE ${imageNumber} — EXACT OBJECT TO COPY AND PLACE: "${entry.item.label}"${sizeNote}${angleLabel}. Copy this exact piece's color, material, shape, cushions, legs, and details into IMAGE 1 (ignore IMAGE ${imageNumber}'s background; do NOT substitute a generic lookalike):`,
+      });
       imageContent.push({ type: 'image_url', image_url: { url: photo.fullUrl } });
     }
   }
+
+  const usedItemPhotoCount = imageNumber - 1;
+  const usedItemPhotoLabels = selectedItemPhotos.map((entry) => entry.item.label);
+  console.log('OpenRouter makeover image request:', {
+    imageModel,
+    usedItemPhotoCount,
+    usedItemPhotoLabels,
+    hasVisualInventory: Array.isArray(parsedPlan.visualInventory) && parsedPlan.visualInventory.length > 0,
+  });
 
   imageContent.push({
     type: 'text',
@@ -741,7 +774,9 @@ async function runWithOpenRouter(args: {
       room: args.room,
       itemsSummaryText: args.itemsSummaryText,
       selectedItemPhotos,
+      referenceMapLines,
       parsedPlan,
+      editNote: args.editNote,
     }),
   });
 
@@ -774,7 +809,7 @@ async function runWithOpenRouter(args: {
     throw new Error('OpenRouter did not return a makeover image preview. Please try again.');
   }
 
-  return { parsedPlan, afterImageUrl };
+  return { parsedPlan, afterImageUrl, usedItemPhotoCount, usedItemPhotoLabels };
 }
 
 async function runWithGemini(args: {
@@ -786,7 +821,13 @@ async function runWithGemini(args: {
   roomDimensionsText: string;
   aspectRatio: SupportedAspectRatio;
   artworkCount: number;
-}): Promise<{ parsedPlan: MakeoverPlan; afterImageUrl: string }> {
+  editNote?: string;
+}): Promise<{
+  parsedPlan: MakeoverPlan;
+  afterImageUrl: string;
+  usedItemPhotoCount: number;
+  usedItemPhotoLabels: string[];
+}> {
   const ai = getAiClient();
 
   const planInput: Array<
@@ -835,6 +876,7 @@ async function runWithGemini(args: {
       roomDimensionsText: args.roomDimensionsText,
       artworkCount: args.artworkCount,
       photographedItemLabels: planItemPhotos.map((entry) => entry.item.label),
+      editNote: args.editNote,
     }),
   });
 
@@ -952,14 +994,17 @@ async function runWithGemini(args: {
   const parsedPlan = parseJsonLeniently(planRaw);
 
   // Step 2: Nano Banana 2 Lite (gemini-3.1-flash-lite-image) real room photo edit
-  const selectedItemPhotos = selectItemPhotosRoundRobin(args.items, 8);
+  const selectedItemPhotos = selectItemPhotosRoundRobin(args.items, 12);
+  const referenceMapLines: string[] = ['IMAGE 1: Base room photo to edit'];
+  let imageNumber = 1;
+
   const imageInput: Array<
     | { type: 'text'; text: string }
     | { type: 'image'; mime_type: string; data: string }
   > = [
     {
       type: 'text',
-      text: 'BASE ROOM PHOTO (edit THIS exact room; keep architecture, walls, floors, windows, doors, lighting direction, and camera angle locked):',
+      text: 'IMAGE 1 — BASE ROOM PHOTO (edit THIS exact room; keep architecture, walls, floors, windows, doors, lighting direction, and camera angle locked):',
     },
     {
       type: 'image',
@@ -970,19 +1015,17 @@ async function runWithGemini(args: {
 
   for (const entry of selectedItemPhotos) {
     const sizeNote = entry.sizeText ? ` (${entry.sizeText})` : '';
-    const countLabel =
-      entry.photos.length > 1 ? `${entry.photos.length} angle photos` : 'photo';
-    imageInput.push({
-      type: 'text',
-      text: `EXACT OBJECT TO COPY AND PLACE — "${entry.item.label}"${sizeNote}: Copy this exact piece's color, material, shape, cushions, legs, and details from the following ${countLabel} (ignore its old background; do NOT substitute a generic lookalike):`,
-    });
     for (const photo of entry.photos) {
-      if (entry.photos.length > 1) {
-        imageInput.push({
-          type: 'text',
-          text: `"${entry.item.label}" — angle ${photo.angleIndex} of ${entry.photos.length}:`,
-        });
-      }
+      imageNumber++;
+      const angleLabel =
+        entry.photos.length > 1 ? ` (angle ${photo.angleIndex} of ${entry.photos.length})` : '';
+      referenceMapLines.push(
+        `IMAGE ${imageNumber}: "${entry.item.label}"${sizeNote}${angleLabel} — copy this exact object verbatim into IMAGE 1`
+      );
+      imageInput.push({
+        type: 'text',
+        text: `IMAGE ${imageNumber} — EXACT OBJECT TO COPY AND PLACE: "${entry.item.label}"${sizeNote}${angleLabel}. Copy this exact piece's color, material, shape, cushions, legs, and details into IMAGE 1 (ignore IMAGE ${imageNumber}'s background; do NOT substitute a generic lookalike):`,
+      });
       imageInput.push({
         type: 'image',
         mime_type: photo.mimeType,
@@ -991,13 +1034,18 @@ async function runWithGemini(args: {
     }
   }
 
+  const usedItemPhotoCount = imageNumber - 1;
+  const usedItemPhotoLabels = selectedItemPhotos.map((entry) => entry.item.label);
+
   imageInput.push({
     type: 'text',
     text: buildImageEditPrompt({
       room: args.room,
       itemsSummaryText: args.itemsSummaryText,
       selectedItemPhotos,
+      referenceMapLines,
       parsedPlan,
+      editNote: args.editNote,
     }),
   });
 
@@ -1016,7 +1064,7 @@ async function runWithGemini(args: {
     throw new Error('The image model did not return a preview image. Please try again.');
   }
 
-  return { parsedPlan, afterImageUrl };
+  return { parsedPlan, afterImageUrl, usedItemPhotoCount, usedItemPhotoLabels };
 }
 
 export async function handleMakeoverRequest(rawBody: unknown): Promise<MakeoverHandlerResult> {
@@ -1025,7 +1073,7 @@ export async function handleMakeoverRequest(rawBody: unknown): Promise<MakeoverH
     return { status: 400, body: { error: validation.error } };
   }
 
-  const { room, items } = validation.data;
+  const { room, items, editNote } = validation.data;
   const primaryPhoto = parseDataUrl(room.photos[0].dataUrl);
   if (!primaryPhoto) {
     return {
@@ -1094,7 +1142,7 @@ Dimension math notes: ${mathNotesLine}`;
     : 'gemini';
 
   try {
-    const { parsedPlan, afterImageUrl } =
+    const { parsedPlan, afterImageUrl, usedItemPhotoCount, usedItemPhotoLabels } =
       provider === 'openrouter'
         ? await runWithOpenRouter({
             room,
@@ -1105,6 +1153,7 @@ Dimension math notes: ${mathNotesLine}`;
             roomDimensionsText,
             aspectRatio,
             artworkCount: artworkItems.length,
+            editNote,
           })
         : await runWithGemini({
             room,
@@ -1115,6 +1164,7 @@ Dimension math notes: ${mathNotesLine}`;
             roomDimensionsText,
             aspectRatio,
             artworkCount: artworkItems.length,
+            editNote,
           });
 
     const normalizedPaintSuggestion =
@@ -1137,6 +1187,8 @@ Dimension math notes: ${mathNotesLine}`;
         clearanceFlags: Array.isArray(parsedPlan.clearanceFlags) ? parsedPlan.clearanceFlags : [],
         generatedAt: new Date().toISOString(),
         generatedWithPaint: room.allowPaint,
+        usedItemPhotoCount,
+        usedItemPhotoLabels,
       },
     };
   } catch (err) {
