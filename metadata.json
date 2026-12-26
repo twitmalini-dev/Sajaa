@@ -1,0 +1,6 @@
+{
+  "name": "sajaa.",
+  "description": "Make your new place feel like yours. Arrange the furniture, rugs, and art you already own inside your real apartment photos.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
