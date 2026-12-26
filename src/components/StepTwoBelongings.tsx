@@ -10,15 +10,19 @@ import {
   Plus,
   Sparkles,
   Trash2,
+  X,
 } from 'lucide-react';
 import { ITEM_PRESETS, type ItemPreset } from '../lib/presets';
 import {
   compressImageFile,
   createId,
   formatItemDimensions,
+  getItemPhotos,
   toTotalInches,
 } from '../lib/storage';
 import type { BelongingItem, ItemCategory, RoomState } from '../types';
+
+const MAX_PHOTOS_PER_ITEM = 4;
 
 interface StepTwoBelongingsProps {
   room: RoomState;
@@ -72,7 +76,7 @@ export function StepTwoBelongings({
   const [customDIn, setCustomDIn] = useState('');
   const [customHFt, setCustomHFt] = useState('');
   const [customHIn, setCustomHIn] = useState('');
-  const [customPhoto, setCustomPhoto] = useState<string | null>(null);
+  const [customPhotos, setCustomPhotos] = useState<string[]>([]);
   const [isUploadingCustom, setIsUploadingCustom] = useState(false);
 
   const customFileRef = useRef<HTMLInputElement>(null);
@@ -88,7 +92,7 @@ export function StepTwoBelongings({
     setCustomDIn('');
     setCustomHFt('');
     setCustomHIn('');
-    setCustomPhoto(null);
+    setCustomPhotos([]);
     if (customFileRef.current) customFileRef.current.value = '';
   };
 
@@ -106,26 +110,45 @@ export function StepTwoBelongings({
       heightIn: preset.heightIn ?? null,
       isPreset: true,
       photoDataUrl: null,
+      photoDataUrls: [],
     };
     onChangeItems([...items, newItem]);
   };
 
-  const handleCustomPhoto = async (file: File | undefined) => {
-    if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      setUploadError('Please choose a JPG, PNG, or WebP photo.');
+  const handleCustomPhotos = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    const remaining = MAX_PHOTOS_PER_ITEM - customPhotos.length;
+    if (remaining <= 0) {
+      setUploadError(`You can attach up to ${MAX_PHOTOS_PER_ITEM} photos per item.`);
+      return;
+    }
+    const imageFiles = Array.from(fileList).filter((f) => f.type.startsWith('image/'));
+    if (imageFiles.length === 0) {
+      setUploadError('Please choose JPG, PNG, or WebP photos.');
       return;
     }
     setUploadError(null);
     setIsUploadingCustom(true);
     try {
-      const compressed = await compressImageFile(file, 800, 0.76);
-      setCustomPhoto(compressed.dataUrl);
+      const added: string[] = [];
+      for (const file of imageFiles.slice(0, remaining)) {
+        const compressed = await compressImageFile(file, 720, 0.72);
+        added.push(compressed.dataUrl);
+      }
+      setCustomPhotos((prev) => [...prev, ...added].slice(0, MAX_PHOTOS_PER_ITEM));
+      if (imageFiles.length > remaining) {
+        setUploadError(`Added the first ${remaining} photo${remaining === 1 ? '' : 's'} (limit is ${MAX_PHOTOS_PER_ITEM} per item).`);
+      }
     } catch {
-      setUploadError('We could not read that image. Please try another file.');
+      setUploadError('We could not read one of those images. Please try another file.');
     } finally {
       setIsUploadingCustom(false);
+      if (customFileRef.current) customFileRef.current.value = '';
     }
+  };
+
+  const removeCustomPhotoAt = (index: number) => {
+    setCustomPhotos((prev) => prev.filter((_, idx) => idx !== index));
   };
 
   const handleAddCustom = (e: React.FormEvent) => {
@@ -162,7 +185,8 @@ export function StepTwoBelongings({
       heightFt: hFt,
       heightIn: hIn,
       isPreset: false,
-      photoDataUrl: customPhoto,
+      photoDataUrl: customPhotos[0] ?? null,
+      photoDataUrls: customPhotos,
     };
 
     onChangeItems([...items, newItem]);
@@ -174,15 +198,52 @@ export function StepTwoBelongings({
     onChangeItems(items.map((item) => (item.id === id ? { ...item, ...patch } : item)));
   };
 
-  const handleCardPhoto = async (id: string, file: File | undefined) => {
-    if (!file || !file.type.startsWith('image/')) return;
+  const handleCardPhotos = async (id: string, fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    const target = items.find((i) => i.id === id);
+    if (!target) return;
+    const existing = getItemPhotos(target);
+    const remaining = MAX_PHOTOS_PER_ITEM - existing.length;
+    if (remaining <= 0) {
+      setUploadError(`"${target.label}" already has ${MAX_PHOTOS_PER_ITEM} photos. Remove one to add another.`);
+      return;
+    }
+    const imageFiles = Array.from(fileList).filter((f) => f.type.startsWith('image/'));
+    if (imageFiles.length === 0) {
+      setUploadError('Please choose JPG, PNG, or WebP photos.');
+      return;
+    }
     setUploadError(null);
     try {
-      const compressed = await compressImageFile(file, 800, 0.76);
-      updateItem(id, { photoDataUrl: compressed.dataUrl });
+      const added: string[] = [];
+      for (const file of imageFiles.slice(0, remaining)) {
+        const compressed = await compressImageFile(file, 720, 0.72);
+        added.push(compressed.dataUrl);
+      }
+      const merged = [...existing, ...added].slice(0, MAX_PHOTOS_PER_ITEM);
+      updateItem(id, {
+        photoDataUrls: merged,
+        photoDataUrl: merged[0] ?? null,
+      });
+      if (imageFiles.length > remaining) {
+        setUploadError(`Added ${remaining} more photo${remaining === 1 ? '' : 's'} to "${target.label}" (limit is ${MAX_PHOTOS_PER_ITEM} per item).`);
+      }
     } catch {
-      setUploadError('Could not process that item photo. Please try another file.');
+      setUploadError('Could not process one of those item photos. Please try another file.');
+    } finally {
+      const input = cardFileInputRefs.current[id];
+      if (input) input.value = '';
     }
+  };
+
+  const removeCardPhotoAt = (id: string, photoIndex: number) => {
+    const target = items.find((i) => i.id === id);
+    if (!target) return;
+    const nextPhotos = getItemPhotos(target).filter((_, idx) => idx !== photoIndex);
+    updateItem(id, {
+      photoDataUrls: nextPhotos,
+      photoDataUrl: nextPhotos[0] ?? null,
+    });
   };
 
   const removeItem = (id: string) => {
@@ -455,42 +516,50 @@ export function StepTwoBelongings({
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-4 pt-1">
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               <input
                 ref={customFileRef}
                 type="file"
                 accept="image/jpeg,image/png,image/webp"
+                multiple
                 className="hidden"
-                onChange={(e) => void handleCustomPhoto(e.target.files?.[0])}
+                onChange={(e) => void handleCustomPhotos(e.target.files)}
               />
-              <button
-                type="button"
-                onClick={() => customFileRef.current?.click()}
-                className="inline-flex items-center gap-2 text-[14px] font-medium text-sage hover:text-sage-hover transition-colors cursor-pointer"
-              >
-                <ImagePlus className="w-4 h-4" aria-hidden="true" />
-                <span>
-                  {isUploadingCustom
-                    ? 'Preparing photo…'
-                    : customPhoto
-                    ? 'Change item photo'
-                    : 'Attach a photo (optional)'}
-                </span>
-              </button>
-              {customPhoto && (
-                <div className="inline-flex items-center gap-2">
-                  <img
-                    src={customPhoto}
-                    alt="Selected item preview"
-                    className="w-9 h-9 rounded-[8px] object-cover border border-sand-border"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setCustomPhoto(null)}
-                    className="text-[12px] text-charcoal-muted hover:text-terracotta-deep cursor-pointer"
-                  >
-                    Remove
-                  </button>
+              {customPhotos.length < MAX_PHOTOS_PER_ITEM && (
+                <button
+                  type="button"
+                  onClick={() => customFileRef.current?.click()}
+                  className="inline-flex items-center gap-2 text-[14px] font-medium text-sage hover:text-sage-hover transition-colors cursor-pointer"
+                >
+                  <ImagePlus className="w-4 h-4" aria-hidden="true" />
+                  <span>
+                    {isUploadingCustom
+                      ? 'Preparing photos…'
+                      : customPhotos.length === 0
+                      ? `Attach photos (up to ${MAX_PHOTOS_PER_ITEM}, optional)`
+                      : `Add more photos (${customPhotos.length}/${MAX_PHOTOS_PER_ITEM})`}
+                  </span>
+                </button>
+              )}
+              {customPhotos.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2">
+                  {customPhotos.map((src, idx) => (
+                    <div key={`${idx}_${src.slice(0, 24)}`} className="relative group">
+                      <img
+                        src={src}
+                        alt={`Selected item photo ${idx + 1}`}
+                        className="w-11 h-11 rounded-[8px] object-cover border border-sand-border"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => removeCustomPhotoAt(idx)}
+                        aria-label={`Remove selected photo ${idx + 1}`}
+                        className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-charcoal text-white flex items-center justify-center shadow-sm hover:bg-terracotta-deep transition-colors cursor-pointer"
+                      >
+                        <X className="w-3 h-3" aria-hidden="true" />
+                      </button>
+                    </div>
+                  ))}
                 </div>
               )}
             </div>
@@ -536,6 +605,7 @@ export function StepTwoBelongings({
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
             {items.map((item) => {
               const isEditing = editingId === item.id;
+              const itemPhotos = getItemPhotos(item);
               const missingSize =
                 item.category === 'furniture' &&
                 (toTotalInches(item.widthFt, item.widthIn) <= 0 ||
@@ -551,13 +621,25 @@ export function StepTwoBelongings({
                   }`}
                 >
                   <div className="flex items-start gap-3.5">
-                    {item.photoDataUrl ? (
-                      <img
-                        src={item.photoDataUrl}
-                        alt={item.label}
-                        referrerPolicy="no-referrer"
-                        className="w-14 h-14 rounded-[10px] object-cover border border-sand-border shrink-0"
-                      />
+                    {itemPhotos.length > 0 ? (
+                      <div className="relative shrink-0">
+                        <img
+                          src={itemPhotos[0]}
+                          alt={item.label}
+                          referrerPolicy="no-referrer"
+                          className="w-14 h-14 rounded-[10px] object-cover border border-sand-border"
+                        />
+                        {itemPhotos.length === 1 && (
+                          <button
+                            type="button"
+                            onClick={() => removeCardPhotoAt(item.id, 0)}
+                            aria-label={`Remove photo from ${item.label}`}
+                            className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-charcoal text-white flex items-center justify-center shadow-sm hover:bg-terracotta-deep transition-colors cursor-pointer"
+                          >
+                            <X className="w-3 h-3" aria-hidden="true" />
+                          </button>
+                        )}
+                      </div>
                     ) : (
                       <div className="w-14 h-14 rounded-[10px] bg-ivory border border-sand-border/70 flex items-center justify-center shrink-0">
                         {categoryIcon(item.category)}
@@ -567,6 +649,9 @@ export function StepTwoBelongings({
                     <div className="min-w-0 flex-1">
                       <p className="text-[12px] text-charcoal-muted">
                         {categoryName(item.category)}
+                        {itemPhotos.length > 1 && (
+                          <span className="tabular-nums"> · {itemPhotos.length} photos</span>
+                        )}
                       </p>
                       <h3 className="font-display text-[19px] font-medium text-charcoal leading-snug truncate">
                         {item.label}
@@ -580,6 +665,29 @@ export function StepTwoBelongings({
                       </p>
                     </div>
                   </div>
+
+                  {itemPhotos.length > 1 && (
+                    <div className="mt-3.5 flex flex-wrap items-center gap-2">
+                      {itemPhotos.map((src, idx) => (
+                        <div key={`${item.id}_p_${idx}`} className="relative">
+                          <img
+                            src={src}
+                            alt={`${item.label} photo ${idx + 1}`}
+                            referrerPolicy="no-referrer"
+                            className="w-12 h-12 rounded-[8px] object-cover border border-sand-border"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => removeCardPhotoAt(item.id, idx)}
+                            aria-label={`Remove photo ${idx + 1} from ${item.label}`}
+                            className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-charcoal text-white flex items-center justify-center shadow-sm hover:bg-terracotta-deep transition-colors cursor-pointer"
+                          >
+                            <X className="w-3 h-3" aria-hidden="true" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
 
                   {isEditing && (
                     <div className="mt-4 pt-4 border-t border-sand-border/70 space-y-3">
@@ -696,17 +804,24 @@ export function StepTwoBelongings({
                         }}
                         type="file"
                         accept="image/jpeg,image/png,image/webp"
+                        multiple
                         className="hidden"
-                        onChange={(e) => void handleCardPhoto(item.id, e.target.files?.[0])}
+                        onChange={(e) => void handleCardPhotos(item.id, e.target.files)}
                       />
-                      <button
-                        type="button"
-                        onClick={() => cardFileInputRefs.current[item.id]?.click()}
-                        className="inline-flex items-center gap-1 text-sage hover:text-sage-hover transition-colors cursor-pointer"
-                      >
-                        <ImagePlus className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>{item.photoDataUrl ? 'Swap photo' : 'Photo'}</span>
-                      </button>
+                      {itemPhotos.length < MAX_PHOTOS_PER_ITEM && (
+                        <button
+                          type="button"
+                          onClick={() => cardFileInputRefs.current[item.id]?.click()}
+                          className="inline-flex items-center gap-1 text-sage hover:text-sage-hover transition-colors cursor-pointer"
+                        >
+                          <ImagePlus className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>
+                            {itemPhotos.length === 0
+                              ? 'Add photos'
+                              : `Add photo (${itemPhotos.length}/${MAX_PHOTOS_PER_ITEM})`}
+                          </span>
+                        </button>
+                      )}
                     </div>
 
                     <button

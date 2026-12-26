@@ -34,12 +34,34 @@ export function loadDraft(): SajaaDraft {
         obstacles: Array.isArray(parsed.room?.obstacles) ? parsed.room!.obstacles : [],
         photos: Array.isArray(parsed.room?.photos) ? parsed.room!.photos : [],
       },
-      items: Array.isArray(parsed.items) ? parsed.items : [],
+      items: Array.isArray(parsed.items)
+        ? parsed.items.map((item) => {
+            const urls = getItemPhotos(item);
+            return {
+              ...item,
+              photoDataUrls: urls,
+              photoDataUrl: urls[0] ?? null,
+            };
+          })
+        : [],
       latestResult: parsed.latestResult ?? null,
     };
   } catch {
     return createEmptyDraft();
   }
+}
+
+export function getItemPhotos(item: {
+  photoDataUrl?: string | null;
+  photoDataUrls?: string[];
+}): string[] {
+  if (Array.isArray(item.photoDataUrls) && item.photoDataUrls.length > 0) {
+    return item.photoDataUrls.filter((u): u is string => typeof u === 'string' && u.length > 0);
+  }
+  if (typeof item.photoDataUrl === 'string' && item.photoDataUrl.length > 0) {
+    return [item.photoDataUrl];
+  }
+  return [];
 }
 
 export function saveDraft(draft: SajaaDraft): void {

@@ -31,6 +31,17 @@ export interface ItemPayload {
   heightIn?: number | null;
   isPreset: boolean;
   photoDataUrl?: string | null;
+  photoDataUrls?: string[];
+}
+
+function getItemPhotoList(item: ItemPayload): string[] {
+  if (Array.isArray(item.photoDataUrls) && item.photoDataUrls.length > 0) {
+    return item.photoDataUrls.filter((u): u is string => typeof u === 'string' && u.length > 0);
+  }
+  if (typeof item.photoDataUrl === 'string' && item.photoDataUrl.length > 0) {
+    return [item.photoDataUrl];
+  }
+  return [];
 }
 
 export interface MakeoverRequestPayload {
@@ -458,15 +469,19 @@ async function runWithOpenRouter(args: {
   aspectRatio: SupportedAspectRatio;
   artworkCount: number;
 }): Promise<{ parsedPlan: MakeoverPlan; afterImageUrl: string }> {
-  const rawKey = process.env.OPENROUTER_API_KEY?.trim() || '';
+  const rawKey = process.env.OPENROUTER_API_KEY || '';
   const apiKey = rawKey
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .trim()
     .replace(/^OPENROUTER_API_KEY\s*=\s*/i, '')
     .replace(/^Bearer\s+/i, '')
-    .replace(/^['"]|['"]$/g, '')
+    .replace(/^['"\u201C\u201D\u2018\u2019]+|['"\u201C\u201D\u2018\u2019]+$/g, '')
     .trim();
   if (!apiKey) {
     throw new Error('MISSING_API_KEY');
   }
+
+  const keyDiag = `len=${apiKey.length}, startsWithSkOr=${apiKey.startsWith('sk-or-')}, startsWithSkOrV1=${apiKey.startsWith('sk-or-v1-')}, hasWhitespace=${/\s/.test(apiKey)}`;
 
   const textModel = process.env.OPENROUTER_TEXT_MODEL?.trim() || DEFAULT_OPENROUTER_TEXT_MODEL;
   const imageModel = process.env.OPENROUTER_IMAGE_MODEL?.trim() || DEFAULT_OPENROUTER_IMAGE_MODEL;
@@ -498,12 +513,15 @@ async function runWithOpenRouter(args: {
 
   let attachedItemPhotos = 0;
   for (const item of args.items) {
-    if (item.photoDataUrl && attachedItemPhotos < 5) {
-      const parsedItemImg = parseDataUrl(item.photoDataUrl);
+    const photos = getItemPhotoList(item);
+    for (let pIdx = 0; pIdx < photos.length && attachedItemPhotos < 8; pIdx++) {
+      const parsedItemImg = parseDataUrl(photos[pIdx]);
       if (parsedItemImg) {
+        const angleLabel =
+          photos.length > 1 ? ` (photo ${pIdx + 1} of ${photos.length})` : '';
         planContent.push({
           type: 'text',
-          text: `Photo of the renter's ${item.category.replace('_', ' ')}: "${item.label}"`,
+          text: `Photo of the renter's ${item.category.replace('_', ' ')}: "${item.label}"${angleLabel}`,
         });
         planContent.push({ type: 'image_url', image_url: { url: parsedItemImg.fullUrl } });
         attachedItemPhotos++;
@@ -548,7 +566,8 @@ async function runWithOpenRouter(args: {
 
   if (!planResponse.ok) {
     const errMsg = planJson.error?.message || `OpenRouter plan request failed (${planResponse.status})`;
-    throw new Error(`${planResponse.status} ${errMsg}`);
+    console.error('OpenRouter plan step failed:', { status: planResponse.status, model: textModel, keyDiag, errMsg });
+    throw new Error(`${planResponse.status} ${errMsg} [${keyDiag}, model=${textModel}]`);
   }
 
   const rawPlanText = planJson.choices?.[0]?.message?.content;
@@ -566,15 +585,24 @@ async function runWithOpenRouter(args: {
   let itemPhotoCount = 0;
   const itemPhotoRefs: string[] = [];
   for (const item of args.items) {
-    if (item.photoDataUrl && itemPhotoCount < 4) {
-      const parsedItemImg = parseDataUrl(item.photoDataUrl);
+    const photos = getItemPhotoList(item);
+    const attachedIndices: number[] = [];
+    for (let pIdx = 0; pIdx < photos.length && itemPhotoCount < 6; pIdx++) {
+      const parsedItemImg = parseDataUrl(photos[pIdx]);
       if (parsedItemImg) {
         imageContent.push({ type: 'image_url', image_url: { url: parsedItemImg.fullUrl } });
-        itemPhotoRefs.push(
-          `Reference image ${itemPhotoCount + 2} is the renter's actual "${item.label}". Match its shape, color, material, and style closely.`
-        );
+        attachedIndices.push(itemPhotoCount + 2);
         itemPhotoCount++;
       }
+    }
+    if (attachedIndices.length === 1) {
+      itemPhotoRefs.push(
+        `Reference image ${attachedIndices[0]} is the renter's actual "${item.label}". Match its shape, color, material, and style closely.`
+      );
+    } else if (attachedIndices.length > 1) {
+      itemPhotoRefs.push(
+        `Reference images ${attachedIndices.join(', ')} show the renter's actual "${item.label}" from multiple angles. Match its exact shape, color, fabric/material, and details closely.`
+      );
     }
   }
 
@@ -608,7 +636,8 @@ async function runWithOpenRouter(args: {
 
   if (!imageResponse.ok) {
     const errMsg = imageJson.error?.message || `OpenRouter image request failed (${imageResponse.status})`;
-    throw new Error(`${imageResponse.status} ${errMsg}`);
+    console.error('OpenRouter image step failed:', { status: imageResponse.status, model: imageModel, keyDiag, errMsg });
+    throw new Error(`${imageResponse.status} ${errMsg} [${keyDiag}, model=${imageModel}]`);
   }
 
   const afterImageUrl = extractImageUrlFromOpenRouterMessage(imageJson.choices?.[0]?.message);
@@ -653,12 +682,15 @@ async function runWithGemini(args: {
 
   let attachedItemPhotos = 0;
   for (const item of args.items) {
-    if (item.photoDataUrl && attachedItemPhotos < 5) {
-      const parsedItemImg = parseDataUrl(item.photoDataUrl);
+    const photos = getItemPhotoList(item);
+    for (let pIdx = 0; pIdx < photos.length && attachedItemPhotos < 8; pIdx++) {
+      const parsedItemImg = parseDataUrl(photos[pIdx]);
       if (parsedItemImg) {
+        const angleLabel =
+          photos.length > 1 ? ` (photo ${pIdx + 1} of ${photos.length})` : '';
         planInput.push({
           type: 'text',
-          text: `Photo of the renter's ${item.category.replace('_', ' ')}: "${item.label}"`,
+          text: `Photo of the renter's ${item.category.replace('_', ' ')}: "${item.label}"${angleLabel}`,
         });
         planInput.push({
           type: 'image',
@@ -789,19 +821,28 @@ async function runWithGemini(args: {
   let itemPhotoCount = 0;
   const itemPhotoRefs: string[] = [];
   for (const item of args.items) {
-    if (item.photoDataUrl && itemPhotoCount < 4) {
-      const parsedItemImg = parseDataUrl(item.photoDataUrl);
+    const photos = getItemPhotoList(item);
+    const attachedIndices: number[] = [];
+    for (let pIdx = 0; pIdx < photos.length && itemPhotoCount < 6; pIdx++) {
+      const parsedItemImg = parseDataUrl(photos[pIdx]);
       if (parsedItemImg) {
         imageInput.push({
           type: 'image',
           mime_type: parsedItemImg.mimeType,
           data: parsedItemImg.data,
         });
-        itemPhotoRefs.push(
-          `Reference image ${itemPhotoCount + 2} is the renter's actual "${item.label}". Match its shape, color, material, and style closely.`
-        );
+        attachedIndices.push(itemPhotoCount + 2);
         itemPhotoCount++;
       }
+    }
+    if (attachedIndices.length === 1) {
+      itemPhotoRefs.push(
+        `Reference image ${attachedIndices[0]} is the renter's actual "${item.label}". Match its shape, color, material, and style closely.`
+      );
+    } else if (attachedIndices.length > 1) {
+      itemPhotoRefs.push(
+        `Reference images ${attachedIndices.join(', ')} show the renter's actual "${item.label}" from multiple angles. Match its exact shape, color, fabric/material, and details closely.`
+      );
     }
   }
 
@@ -871,7 +912,13 @@ export async function handleMakeoverRequest(rawBody: unknown): Promise<MakeoverH
     if (h > 0) {
       sizeParts.push(`${formatFtIn(item.heightFt, item.heightIn)} H`);
     }
-    const photoNote = item.photoDataUrl ? ' (photo attached)' : '';
+    const photoCount = getItemPhotoList(item).length;
+    const photoNote =
+      photoCount === 1
+        ? ' (1 photo attached)'
+        : photoCount > 1
+        ? ` (${photoCount} photos attached)`
+        : '';
     return `- ${item.label}${sizeParts.length ? ` · ${sizeParts.join(', ')}` : ' · size optional'}${photoNote}`;
   };
 

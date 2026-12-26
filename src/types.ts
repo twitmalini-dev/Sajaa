@@ -41,6 +41,7 @@ export interface BelongingItem {
   heightIn: number | null;
   isPreset: boolean;
   photoDataUrl: string | null;
+  photoDataUrls?: string[];
 }
 
 export interface PaintShade {
