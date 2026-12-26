@@ -79,8 +79,8 @@ export interface MakeoverHandlerResult {
   body: Record<string, unknown>;
 }
 
-const DEFAULT_OPENROUTER_TEXT_MODEL = 'google/gemini-2.5-flash';
-const DEFAULT_OPENROUTER_IMAGE_MODEL = 'google/gemini-3.1-flash-image-preview';
+const DEFAULT_OPENROUTER_TEXT_MODEL = 'google/gemini-helium';
+const DEFAULT_OPENROUTER_IMAGE_MODEL = 'google/gemini-3.1-flash-lite-image';
 
 function getAiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -177,11 +177,12 @@ function mapApiError(err: unknown, provider: 'openrouter' | 'gemini'): { status:
     lower.includes('403') ||
     lower.includes('unauthorized')
   ) {
+    const safeDetail = rawMessage.replace(/sk-[A-Za-z0-9_-]+/g, '[redacted]').slice(0, 220);
     return {
       status: 403,
       message:
         provider === 'openrouter'
-          ? 'OpenRouter rejected the configured OPENROUTER_API_KEY. Please double-check the key in your environment variables and redeploy.'
+          ? `OpenRouter rejected the request (${safeDetail}). Double-check OPENROUTER_API_KEY in Vercel Environment Variables and redeploy.`
           : 'We could not connect with the configured GEMINI_API_KEY. Please check your key and try again.',
     };
   }
@@ -213,10 +214,13 @@ function mapApiError(err: unknown, provider: 'openrouter' | 'gemini'): { status:
         'That took a bit too long to come back. Your photos and measurements are still saved here — please try again.',
     };
   }
+  const safeDetail = rawMessage.replace(/sk-[A-Za-z0-9_-]+/g, '[redacted]').slice(0, 220);
   return {
     status: 502,
     message:
-      'Something interrupted the room preview before it finished. Your photos and measurements are saved safely — please try again.',
+      provider === 'openrouter'
+        ? `Something interrupted the room preview (${safeDetail}). Your photos and measurements are saved safely — please try again.`
+        : 'Something interrupted the room preview before it finished. Your photos and measurements are saved safely — please try again.',
   };
 }
 
@@ -454,7 +458,12 @@ async function runWithOpenRouter(args: {
   aspectRatio: SupportedAspectRatio;
   artworkCount: number;
 }): Promise<{ parsedPlan: MakeoverPlan; afterImageUrl: string }> {
-  const apiKey = process.env.OPENROUTER_API_KEY?.trim();
+  const rawKey = process.env.OPENROUTER_API_KEY?.trim() || '';
+  const apiKey = rawKey
+    .replace(/^OPENROUTER_API_KEY\s*=\s*/i, '')
+    .replace(/^Bearer\s+/i, '')
+    .replace(/^['"]|['"]$/g, '')
+    .trim();
   if (!apiKey) {
     throw new Error('MISSING_API_KEY');
   }
