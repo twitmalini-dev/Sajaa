@@ -11,7 +11,6 @@ import {
   createEmptyDraft,
   loadDraft,
   saveDraft,
-  toTotalInches,
 } from './lib/storage';
 import type {
   AppView,
@@ -39,10 +38,7 @@ export default function App() {
     draft.items.length > 0 ||
     Boolean(draft.latestResult?.afterImageUrl);
 
-  const stepOneReady =
-    draft.room.photos.length > 0 &&
-    toTotalInches(draft.room.lengthFt, draft.room.lengthIn) > 0 &&
-    toTotalInches(draft.room.widthFt, draft.room.widthIn) > 0;
+  const stepOneReady = draft.room.photos.length > 0;
 
   const maxReachableStep: StudioStep =
     draft.latestResult?.afterImageUrl || isGenerating || generationError

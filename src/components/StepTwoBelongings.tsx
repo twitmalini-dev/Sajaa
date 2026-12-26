@@ -36,7 +36,7 @@ const CATEGORY_TABS: Array<{ id: ItemCategory; label: string; hint: string }> = 
   {
     id: 'furniture',
     label: 'Furniture',
-    hint: 'Width and depth required in ft & in so we can check clearance and scale.',
+    hint: 'Add photos, measurements, or both — leave sizes blank to arrange visually from your photos.',
   },
   {
     id: 'soft_furnishing',
@@ -155,8 +155,8 @@ export function StepTwoBelongings({
     e.preventDefault();
     setValidationError(null);
     const trimmed = customLabel.trim();
-    if (!trimmed) {
-      setValidationError('Please give your item a short name before adding it.');
+    if (!trimmed && customPhotos.length === 0) {
+      setValidationError('Give your item a short name or attach at least one photo before adding it.');
       return;
     }
 
@@ -167,17 +167,18 @@ export function StepTwoBelongings({
     const hFt = parseOptionalInt(customHFt, 20);
     const hIn = parseOptionalInt(customHIn, 11);
 
-    if (activeTab === 'furniture') {
-      if (toTotalInches(wFt, wIn) <= 0 || toTotalInches(dFt, dIn) <= 0) {
-        setValidationError(`Please enter width and depth in ft & in for "${trimmed}".`);
-        return;
-      }
-    }
+    const sameCategoryCount = items.filter((i) => i.category === activeTab).length + 1;
+    const autoLabel =
+      activeTab === 'artwork'
+        ? `Artwork piece ${sameCategoryCount}`
+        : activeTab === 'soft_furnishing'
+        ? `Soft furnishing ${sameCategoryCount}`
+        : `Furniture piece ${sameCategoryCount}`;
 
     const newItem: BelongingItem = {
       id: createId('item'),
       category: activeTab,
-      label: trimmed,
+      label: trimmed || autoLabel,
       widthFt: wFt,
       widthIn: wIn,
       depthFt: dFt,
@@ -256,22 +257,9 @@ export function StepTwoBelongings({
       setValidationError('Your room photo is missing. Please go back to Step 1 and add at least 1 photo.');
       return;
     }
-    if (toTotalInches(room.lengthFt, room.lengthIn) <= 0 || toTotalInches(room.widthFt, room.widthIn) <= 0) {
-      setValidationError('Please go back to Step 1 and fill in your room length and width.');
-      return;
-    }
     if (items.length === 0) {
-      setValidationError('Add at least one piece of furniture, rug, or artwork so we can arrange your room.');
+      setValidationError('Add at least one piece — or attach a photo of something you are bringing — so we can arrange your room.');
       return;
-    }
-    for (const item of items) {
-      if (item.category === 'furniture') {
-        if (toTotalInches(item.widthFt, item.widthIn) <= 0 || toTotalInches(item.depthFt, item.depthIn) <= 0) {
-          setEditingId(item.id);
-          setValidationError(`Please fill in width and depth for "${item.label}" before seeing your makeover.`);
-          return;
-        }
-      }
     }
     setValidationError(null);
     onGenerate();
@@ -298,7 +286,7 @@ export function StepTwoBelongings({
           What you’re bringing
         </h1>
         <p className="mt-2.5 text-[16px] leading-relaxed text-charcoal-muted">
-          Add the pieces you already own. Tap a quick preset to start fast—you can always tweak the size or attach a photo of your actual piece.
+          Add the pieces you already own. You can tap a quick preset, or simply upload photos of your pieces below — names and sizes are optional when a photo is attached.
         </p>
       </div>
 
@@ -380,7 +368,7 @@ export function StepTwoBelongings({
           <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
             <div className={activeTab === 'furniture' ? 'md:col-span-4' : 'md:col-span-5'}>
               <label htmlFor="custom-item-label" className="block text-[13px] font-medium text-charcoal mb-1.5">
-                Item name
+                Item name <span className="text-charcoal-muted font-normal">(optional with photo)</span>
               </label>
               <input
                 id="custom-item-label"
@@ -400,7 +388,7 @@ export function StepTwoBelongings({
 
             <div className="md:col-span-3">
               <label className="block text-[13px] font-medium text-charcoal mb-1.5">
-                Width {activeTab === 'furniture' ? <span className="text-terracotta-deep">*</span> : <span className="text-charcoal-muted font-normal">(optional)</span>}
+                Width <span className="text-charcoal-muted font-normal">(optional)</span>
               </label>
               <div className="grid grid-cols-2 gap-2">
                 <div className="relative">
@@ -438,7 +426,7 @@ export function StepTwoBelongings({
 
             <div className="md:col-span-3">
               <label className="block text-[13px] font-medium text-charcoal mb-1.5">
-                Depth {activeTab === 'furniture' ? <span className="text-terracotta-deep">*</span> : <span className="text-charcoal-muted font-normal">(optional)</span>}
+                Depth <span className="text-charcoal-muted font-normal">(optional)</span>
               </label>
               <div className="grid grid-cols-2 gap-2">
                 <div className="relative">
@@ -606,19 +594,19 @@ export function StepTwoBelongings({
             {items.map((item) => {
               const isEditing = editingId === item.id;
               const itemPhotos = getItemPhotos(item);
-              const missingSize =
-                item.category === 'furniture' &&
-                (toTotalInches(item.widthFt, item.widthIn) <= 0 ||
-                  toTotalInches(item.depthFt, item.depthIn) <= 0);
+              const hasSize =
+                toTotalInches(item.widthFt, item.widthIn) > 0 ||
+                toTotalInches(item.depthFt, item.depthIn) > 0;
+              const sizeLabel = hasSize
+                ? formatItemDimensions(item)
+                : itemPhotos.length > 0
+                ? 'Sized from photo'
+                : 'Size optional';
 
               return (
                 <article
                   key={item.id}
-                  className={`rounded-[14px] p-5 border transition-colors ${
-                    missingSize
-                      ? 'bg-terracotta-soft/60 border-terracotta/50'
-                      : 'bg-oatmeal/55 border-sand-border'
-                  }`}
+                  className="rounded-[14px] p-5 border transition-colors bg-oatmeal/55 border-sand-border"
                 >
                   <div className="flex items-start gap-3.5">
                     {itemPhotos.length > 0 ? (
@@ -656,12 +644,8 @@ export function StepTwoBelongings({
                       <h3 className="font-display text-[19px] font-medium text-charcoal leading-snug truncate">
                         {item.label}
                       </h3>
-                      <p
-                        className={`text-[13px] mt-0.5 tabular-nums ${
-                          missingSize ? 'text-terracotta-deep font-medium' : 'text-charcoal-muted'
-                        }`}
-                      >
-                        {missingSize ? 'Width & depth needed' : formatItemDimensions(item)}
+                      <p className="text-[13px] mt-0.5 tabular-nums text-charcoal-muted">
+                        {sizeLabel}
                       </p>
                     </div>
                   </div>

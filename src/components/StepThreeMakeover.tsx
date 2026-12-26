@@ -58,6 +58,10 @@ export function StepThreeMakeover({
 
   const primaryPhotoUrl = room.photos[0]?.dataUrl ?? '';
   const artworkCount = items.filter((i) => i.category === 'artwork').length;
+  const lengthStr = formatFtIn(room.lengthFt, room.lengthIn);
+  const widthStr = formatFtIn(room.widthFt, room.widthIn);
+  const hasRoomDims = Boolean(lengthStr && widthStr);
+  const roomDimsDisplay = hasRoomDims ? `${lengthStr} × ${widthStr}` : '';
 
   // Loading state
   if (isGenerating) {
@@ -88,7 +92,9 @@ export function StepThreeMakeover({
             {LOADING_MESSAGES[messageIdx]}
           </h1>
           <p className="mt-4 text-[15px] leading-relaxed text-charcoal-muted max-w-[44ch] mx-auto">
-            We’re arranging your {room.type.toLowerCase()} ({formatFtIn(room.lengthFt, room.lengthIn)} × {formatFtIn(room.widthFt, room.widthIn)}) using your {items.length} {items.length === 1 ? 'piece' : 'pieces'}. This usually takes 15–30 seconds.
+            We’re arranging your {room.type.toLowerCase()}
+            {hasRoomDims ? ` (${roomDimsDisplay})` : ''} using your {items.length}{' '}
+            {items.length === 1 ? 'piece' : 'pieces'}. This usually takes 15–30 seconds.
           </p>
         </div>
       </section>
@@ -175,7 +181,7 @@ export function StepThreeMakeover({
             <span>{room.type}</span>
             <span aria-hidden="true">·</span>
             <span className="tabular-nums">
-              {formatFtIn(room.lengthFt, room.lengthIn)} × {formatFtIn(room.widthFt, room.widthIn)}
+              {hasRoomDims ? roomDimsDisplay : 'From uploaded photos'}
             </span>
           </div>
           <h1 className="font-display text-[34px] md:text-[42px] leading-[1.15] font-medium text-charcoal">
@@ -386,7 +392,9 @@ export function StepThreeMakeover({
             </h2>
           </div>
           <p className="text-[14px] text-charcoal-muted mb-5">
-            A calm check on doors, closets, windows, radiators, and tight walkways based on your measurements.
+            {hasRoomDims
+              ? 'A calm check on doors, closets, windows, radiators, and tight walkways based on your measurements.'
+              : 'A calm visual check on doors, closets, windows, radiators, and walkways from your photos.'}
           </p>
 
           {result.clearanceFlags.length === 0 ? (
@@ -397,7 +405,9 @@ export function StepThreeMakeover({
                   Everything fits with comfortable walking room.
                 </p>
                 <p className="text-[14px] leading-relaxed text-charcoal mt-1.5">
-                  Based on your {formatFtIn(room.lengthFt, room.lengthIn)} × {formatFtIn(room.widthFt, room.widthIn)} dimensions and the room photo, none of your pieces look like they will crowd a doorway, window, or radiator.
+                  {hasRoomDims
+                    ? `Based on your ${roomDimsDisplay} dimensions and the room photo, none of your pieces look like they will crowd a doorway, window, or radiator.`
+                    : 'Based on your room photo and uploaded pieces, none of them look like they will crowd a doorway, window, or radiator.'}
                 </p>
               </div>
             </div>

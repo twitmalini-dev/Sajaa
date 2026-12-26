@@ -61,6 +61,10 @@ export interface MakeoverRequestPayload {
 }
 
 export interface MakeoverPlan {
+  visualInventory?: Array<{
+    itemLabel: string;
+    visualDescription: string;
+  }>;
   placementTips?: string[];
   paintSuggestion?: {
     hasSuggestion?: boolean;
@@ -128,6 +132,83 @@ function formatFtIn(ft: number | null | undefined, inches: number | null | undef
   if (wholeFt > 0 && remIn > 0) return `${wholeFt} ft ${remIn} in`;
   if (wholeFt > 0) return `${wholeFt} ft`;
   return `${remIn} in`;
+}
+
+function formatItemSize(item: ItemPayload): string {
+  const w = toTotalInches(item.widthFt, item.widthIn);
+  const d = toTotalInches(item.depthFt, item.depthIn);
+  const h = toTotalInches(item.heightFt, item.heightIn);
+  const sizeParts: string[] = [];
+  if (w > 0 && d > 0) {
+    sizeParts.push(
+      `${formatFtIn(item.widthFt, item.widthIn)} W × ${formatFtIn(item.depthFt, item.depthIn)} D`
+    );
+  } else if (w > 0) {
+    sizeParts.push(`${formatFtIn(item.widthFt, item.widthIn)} W`);
+  }
+  if (h > 0) {
+    sizeParts.push(`${formatFtIn(item.heightFt, item.heightIn)} H`);
+  }
+  return sizeParts.join(', ');
+}
+
+interface SelectedItemPhotoEntry {
+  item: ItemPayload;
+  sizeText: string;
+  photos: Array<{
+    mimeType: string;
+    data: string;
+    fullUrl: string;
+    angleIndex: number;
+    totalAngles: number;
+  }>;
+}
+
+/**
+ * Selects reference photos across items using round-robin ordering:
+ * Pass 1 takes the first photo of every photographed item so no piece is starved;
+ * subsequent passes attach additional angles up to `maxTotalPhotos`.
+ */
+function selectItemPhotosRoundRobin(
+  items: ItemPayload[],
+  maxTotalPhotos: number
+): SelectedItemPhotoEntry[] {
+  const parsedByItem = items.map((item) => {
+    const valid = getItemPhotoList(item)
+      .map((url) => parseDataUrl(url))
+      .filter((p): p is { mimeType: string; data: string; fullUrl: string } => p !== null);
+    return {
+      item,
+      sizeText: formatItemSize(item),
+      valid,
+      chosen: [] as SelectedItemPhotoEntry['photos'],
+    };
+  });
+
+  const maxAngles = parsedByItem.reduce((max, entry) => Math.max(max, entry.valid.length), 0);
+  let totalAttached = 0;
+
+  for (let round = 0; round < maxAngles && totalAttached < maxTotalPhotos; round++) {
+    for (const entry of parsedByItem) {
+      if (totalAttached >= maxTotalPhotos) break;
+      const photo = entry.valid[round];
+      if (!photo) continue;
+      entry.chosen.push({
+        ...photo,
+        angleIndex: round + 1,
+        totalAngles: entry.valid.length,
+      });
+      totalAttached++;
+    }
+  }
+
+  return parsedByItem
+    .filter((entry) => entry.chosen.length > 0)
+    .map((entry) => ({
+      item: entry.item,
+      sizeText: entry.sizeText,
+      photos: entry.chosen,
+    }));
 }
 
 function pickClosestAspectRatio(width?: number, height?: number): SupportedAspectRatio {
@@ -328,18 +409,23 @@ function buildMathSummary(room: MakeoverRequestPayload['room'], items: ItemPaylo
   const roomLenIn = toTotalInches(room.lengthFt, room.lengthIn);
   const roomWidIn = toTotalInches(room.widthFt, room.widthIn);
   const roomCeilIn = toTotalInches(room.heightFt, room.heightIn ?? 0) || 96;
-  const roomAreaSqFt = (roomLenIn * roomWidIn) / 144;
+  const hasRoomDims = roomLenIn > 0 && roomWidIn > 0;
+  const roomAreaSqFt = hasRoomDims ? (roomLenIn * roomWidIn) / 144 : 0;
   const longWallIn = Math.max(roomLenIn, roomWidIn);
   const shortWallIn = Math.min(roomLenIn, roomWidIn);
 
   let furnitureFootprintSqFt = 0;
+  let sizedFurnitureCount = 0;
   const mathNotes: string[] = [];
 
   for (const item of items) {
     if (item.category === 'furniture') {
       const wIn = toTotalInches(item.widthFt, item.widthIn);
       const dIn = toTotalInches(item.depthFt, item.depthIn);
+      if (wIn <= 0 || dIn <= 0) continue;
+      sizedFurnitureCount++;
       furnitureFootprintSqFt += (wIn * dIn) / 144;
+      if (!hasRoomDims) continue;
       if (wIn > longWallIn) {
         mathNotes.push(
           `${item.label} width (${formatFtIn(item.widthFt, item.widthIn)}) is wider than the longest wall (${formatFtIn(Math.floor(longWallIn / 12), longWallIn % 12)}).`
@@ -349,7 +435,7 @@ function buildMathSummary(room: MakeoverRequestPayload['room'], items: ItemPaylo
           `${item.label} width (${formatFtIn(item.widthFt, item.widthIn)}) only fits along the longer wall (${formatFtIn(Math.floor(longWallIn / 12), longWallIn % 12)}), not the shorter wall (${formatFtIn(Math.floor(shortWallIn / 12), shortWallIn % 12)}).`
         );
       }
-      if (dIn + 30 > shortWallIn && roomLenIn > 0 && roomWidIn > 0) {
+      if (dIn + 30 > shortWallIn) {
         mathNotes.push(
           `${item.label} depth (${formatFtIn(item.depthFt, item.depthIn)}) leaves less than 30 in of walkway if placed opposite another piece across the ${formatFtIn(Math.floor(shortWallIn / 12), shortWallIn % 12)} span.`
         );
@@ -360,6 +446,8 @@ function buildMathSummary(room: MakeoverRequestPayload['room'], items: ItemPaylo
   const coveragePct = roomAreaSqFt > 0 ? Math.round((furnitureFootprintSqFt / roomAreaSqFt) * 100) : 0;
 
   return {
+    hasRoomDims,
+    sizedFurnitureCount,
     roomLenIn,
     roomWidIn,
     roomCeilIn,
@@ -380,30 +468,43 @@ function validateRequest(
   if (!payload.room || !Array.isArray(payload.room.photos) || payload.room.photos.length === 0) {
     return { ok: false, error: 'Please upload at least one real photo of your room.' };
   }
-  const roomLen = toTotalInches(payload.room.lengthFt, payload.room.lengthIn);
-  const roomWid = toTotalInches(payload.room.widthFt, payload.room.widthIn);
-  if (roomLen <= 0 || roomWid <= 0) {
-    return { ok: false, error: 'Please enter both the room length and width in feet and inches.' };
-  }
   if (!Array.isArray(payload.items) || payload.items.length === 0) {
-    return { ok: false, error: 'Please add at least one piece of furniture, soft furnishing, or artwork.' };
+    return {
+      ok: false,
+      error: 'Please add at least one piece (or upload a photo of a belonging you are bringing).',
+    };
   }
-  for (const item of payload.items) {
-    if (!item.label || !item.label.trim()) {
-      return { ok: false, error: 'Every item needs a name before we arrange your space.' };
+
+  const normalizedItems: ItemPayload[] = [];
+  for (let idx = 0; idx < payload.items.length; idx++) {
+    const item = payload.items[idx];
+    const hasPhoto = getItemPhotoList(item).length > 0;
+    const trimmedLabel = typeof item.label === 'string' ? item.label.trim() : '';
+    if (!trimmedLabel && !hasPhoto) {
+      return {
+        ok: false,
+        error: 'Every item needs either a short name or at least one photo before we arrange your space.',
+      };
     }
-    if (item.category === 'furniture') {
-      const w = toTotalInches(item.widthFt, item.widthIn);
-      const d = toTotalInches(item.depthFt, item.depthIn);
-      if (w <= 0 || d <= 0) {
-        return {
-          ok: false,
-          error: `Please enter width and depth in feet and inches for "${item.label}".`,
-        };
-      }
-    }
+    const fallbackLabel =
+      item.category === 'artwork'
+        ? `Artwork piece ${idx + 1}`
+        : item.category === 'soft_furnishing'
+        ? `Soft furnishing ${idx + 1}`
+        : `Furniture piece ${idx + 1}`;
+    normalizedItems.push({
+      ...item,
+      label: trimmedLabel || fallbackLabel,
+    });
   }
-  return { ok: true, data: payload };
+
+  return {
+    ok: true,
+    data: {
+      room: payload.room,
+      items: normalizedItems,
+    },
+  };
 }
 
 function buildPlanInstructions(args: {
@@ -411,22 +512,29 @@ function buildPlanInstructions(args: {
   itemsSummaryText: string;
   roomDimensionsText: string;
   artworkCount: number;
+  photographedItemLabels: string[];
 }): string {
-  const { room, itemsSummaryText, roomDimensionsText, artworkCount } = args;
+  const { room, itemsSummaryText, roomDimensionsText, artworkCount, photographedItemLabels } = args;
+  const inventoryInstruction =
+    photographedItemLabels.length > 0
+      ? `array with one entry for each item that has attached photo(s) (${photographedItemLabels.map((l) => `"${l}"`).join(', ')}). Each entry: { "itemLabel": exact item name, "visualDescription": 1 dense, objective sentence describing strictly what is visible in that item's photo(s) — exact color/shade, fabric or material texture, wood/metal tone, silhouette, cushion/back/arm/leg style, pattern, frame style, and distinctive hardware/details. Ignore the background of the item photo.`
+      : 'empty array [] since no item photos were attached.';
+
   return `${roomDimensionsText}\n\nBelongings the renter is bringing:\n${itemsSummaryText}\n\nReturn a single valid JSON object with these exact keys:
-1. "placementTips": array of 3 to 5 warm, plain-English strings explaining where to place each item in THIS specific room photo and why (walkway clearance in inches/feet, natural light, focal point, keeping existing pieces working together).
-2. "paintSuggestion": ${
+1. "visualInventory": ${inventoryInstruction}
+2. "placementTips": array of 3 to 5 warm, plain-English strings explaining where to place each item in THIS specific room photo and why (walkway clearance in inches/feet, natural light, focal point, keeping existing pieces working together).
+3. "paintSuggestion": ${
     room.allowPaint
       ? 'object with { "hasSuggestion": true, "summary": "1-2 calm sentences", "shades": [{ "name": "...", "hex": "#...", "reason": "..." }] } (1 to 2 warm, renter-friendly paint shades).'
       : '{ "hasSuggestion": false, "summary": "", "shades": [] }. Do not suggest painting the walls.'
   }
-3. "artGuide": ${
+4. "artGuide": ${
     artworkCount > 0
       ? 'array with one entry per artwork/mirror item listed above, each having { "itemLabel", "wallZone", "hangingHeightInches", "spacingInches", "groupingTip", "mountingMethod", "damageFreeNote" }. Use inches and renter-friendly damage-free mounting like Command strips, leaning frames on a console/dresser, or picture rails.'
       : 'empty array [] since the renter did not add any artwork or mirrors.'
   }
-4. "clearanceFlags": array of honest, practical concerns using BOTH the exact ft/in room math AND what you see in the photo (doors, closet doors, windows, radiators/vents, tight walkways under 30 in). Each entry: { "itemLabel", "issueType", "explanation", "suggestion" }. Return [] ONLY if everything genuinely fits with comfortable walking room.
-5. "layoutImagePrompt": concise, concrete 1-paragraph art-direction prompt describing the exact final arrangement of the renter's items inside the primary room photo (where each piece sits relative to left wall, right wall, window, floor, back wall, rugs under furniture, art hung on the wall). If Allowed to paint walls is NO, explicitly instruct keeping the existing wall color unchanged.
+5. "clearanceFlags": array of honest, practical concerns based on any provided ft/in measurements AND what you see visually in the room photo (doors, closet doors, windows, radiators/vents, tight walkways). If measurements were omitted, base clearance notes purely on visual cues from the photos and do not invent fake measurements. Each entry: { "itemLabel", "issueType", "explanation", "suggestion" }. Return [] ONLY if everything genuinely fits with comfortable walking room.
+6. "layoutImagePrompt": concise, concrete 1-paragraph art-direction prompt describing the exact final arrangement of the renter's items inside the primary room photo (where each piece sits relative to left wall, right wall, window, floor, back wall, rugs under furniture, art hung on the wall). Whenever an item has attached photo(s), refer to its exact color, material, and style from visualInventory so it is not replaced with a generic piece. If Allowed to paint walls is NO, explicitly instruct keeping the existing wall color unchanged.
 
 Never use the word "AI", never use all-caps shouting, and never push buying new furniture.`;
 }
@@ -434,10 +542,10 @@ Never use the word "AI", never use all-caps shouting, and never push buying new 
 function buildImageEditPrompt(args: {
   room: MakeoverRequestPayload['room'];
   itemsSummaryText: string;
-  itemPhotoRefs: string[];
+  selectedItemPhotos: SelectedItemPhotoEntry[];
   parsedPlan: MakeoverPlan;
 }): string {
-  const { room, itemsSummaryText, itemPhotoRefs, parsedPlan } = args;
+  const { room, itemsSummaryText, selectedItemPhotos, parsedPlan } = args;
   const paintInstruction =
     room.allowPaint &&
     parsedPlan.paintSuggestion?.hasSuggestion &&
@@ -445,15 +553,37 @@ function buildImageEditPrompt(args: {
       ? `WALL PAINT: Repaint the main visible walls in a subtle, matte, renter-friendly shade of ${parsedPlan.paintSuggestion.shades[0].name} (${parsedPlan.paintSuggestion.shades[0].hex}). Keep ceilings, trim, doors, and windows crisp and unchanged.`
       : `WALL PAINT: STRICTLY PRESERVE the exact existing wall color, paint finish, baseboards, trim, and texture from the original room photo. Do NOT repaint or tint the walls.`;
 
+  const inventoryLines = Array.isArray(parsedPlan.visualInventory)
+    ? parsedPlan.visualInventory
+        .filter((entry) => entry && entry.itemLabel && entry.visualDescription)
+        .map((entry) => `- ${entry.itemLabel}: ${entry.visualDescription}`)
+    : [];
+
+  const photographedLabels = selectedItemPhotos.map((entry) => `"${entry.item.label}"`);
+  const copyDirective =
+    photographedLabels.length > 0
+      ? `STRICT OBJECT FIDELITY (HIGHEST PRIORITY): You MUST cut out and place the exact photographed object(s) shown in the labeled reference photos above (${photographedLabels.join(', ')}) into the base room photo. Preserve every item's exact color, fabric/upholstery, wood grain/tone, metal finish, cushion count, silhouette, legs, arms, frame, and pattern verbatim. Do NOT ignore any photographed piece, do NOT blend two items together, do NOT copy the old background/floor/walls from the item reference photos, and do NOT substitute generic stock or invented lookalike furniture.`
+      : '';
+
+  const hasRoomDims =
+    toTotalInches(room.lengthFt, room.lengthIn) > 0 &&
+    toTotalInches(room.widthFt, room.widthIn) > 0;
+  const roomDimsLine = hasRoomDims
+    ? `ROOM DIMENSIONS: ${formatFtIn(room.lengthFt, room.lengthIn)} × ${formatFtIn(room.widthFt, room.widthIn)}, ceiling ${formatFtIn(room.heightFt, room.heightIn ?? 0)}. Respect realistic real-world scale.`
+    : `ROOM SCALE: Exact dimensions were not entered — match realistic real-world proportions directly from the BASE ROOM PHOTO's architecture (door frames, windows, baseboards, and floor planks) and the uploaded item photos.`;
+
   return [
-    `Edit the first image (the user's real ${room.type.toLowerCase()} photo) to arrange the renter's existing belongings inside this exact room.`,
-    `ARCHITECTURE LOCK: Keep the exact same camera angle, lens perspective, ceiling, flooring, doors, closets, windows, radiators/vents, outlets, trim, and natural daylight direction from the first photo. Do not widen the room or alter structural walls.`,
+    `TASK: Create a realistic edited photograph of the BASE ROOM PHOTO showing the renter's existing belongings arranged inside that exact room.`,
+    `ARCHITECTURE LOCK: Keep the exact same camera angle, lens perspective, ceiling, flooring, doors, closets, windows, radiators/vents, outlets, trim, and natural daylight direction from the BASE ROOM PHOTO. Do not widen the room or alter structural walls.`,
     paintInstruction,
-    `ROOM DIMENSIONS: ${formatFtIn(room.lengthFt, room.lengthIn)} × ${formatFtIn(room.widthFt, room.widthIn)}, ceiling ${formatFtIn(room.heightFt, room.heightIn ?? 0)}. Respect realistic real-world scale.`,
-    `ITEMS TO PLACE:\n${itemsSummaryText}`,
-    itemPhotoRefs.length > 0 ? itemPhotoRefs.join('\n') : '',
+    roomDimsLine,
+    copyDirective,
+    inventoryLines.length > 0
+      ? `EXACT VISUAL DETAILS OF UPLOADED PIECES (MUST MATCH):\n${inventoryLines.join('\n')}`
+      : '',
+    `ALL ITEMS TO PLACE:\n${itemsSummaryText}`,
     parsedPlan.layoutImagePrompt ? `ARRANGEMENT PLAN: ${parsedPlan.layoutImagePrompt}` : '',
-    `REALISM: Natural soft shadows under furniture and rugs, realistic floor contact, lived-in calm warmth, matching the original photo's white balance and grain. Do not add extra unrequested furniture, do not cover doors/windows/radiators, and include no text, labels, or watermarks.`,
+    `REALISM: Natural soft shadows under furniture and rugs, realistic floor contact, accurate perspective aligned to the room's vanishing points, matching the BASE ROOM PHOTO's white balance and film grain. Do not add extra unrequested major furniture, do not cover doors/windows/radiators, and include no text, labels, or watermarks.`,
   ]
     .filter(Boolean)
     .join('\n\n');
@@ -511,21 +641,17 @@ async function runWithOpenRouter(args: {
     planContent.push({ type: 'image_url', image_url: { url: args.secondaryPhoto.fullUrl } });
   }
 
-  let attachedItemPhotos = 0;
-  for (const item of args.items) {
-    const photos = getItemPhotoList(item);
-    for (let pIdx = 0; pIdx < photos.length && attachedItemPhotos < 8; pIdx++) {
-      const parsedItemImg = parseDataUrl(photos[pIdx]);
-      if (parsedItemImg) {
-        const angleLabel =
-          photos.length > 1 ? ` (photo ${pIdx + 1} of ${photos.length})` : '';
-        planContent.push({
-          type: 'text',
-          text: `Photo of the renter's ${item.category.replace('_', ' ')}: "${item.label}"${angleLabel}`,
-        });
-        planContent.push({ type: 'image_url', image_url: { url: parsedItemImg.fullUrl } });
-        attachedItemPhotos++;
-      }
+  const planItemPhotos = selectItemPhotosRoundRobin(args.items, 10);
+  for (const entry of planItemPhotos) {
+    const sizeNote = entry.sizeText ? ` (${entry.sizeText})` : '';
+    for (const photo of entry.photos) {
+      const angleLabel =
+        photo.totalAngles > 1 ? ` — angle ${photo.angleIndex} of ${photo.totalAngles}` : '';
+      planContent.push({
+        type: 'text',
+        text: `Photo of the renter's ${entry.item.category.replace('_', ' ')}: "${entry.item.label}"${sizeNote}${angleLabel}`,
+      });
+      planContent.push({ type: 'image_url', image_url: { url: photo.fullUrl } });
     }
   }
 
@@ -536,6 +662,7 @@ async function runWithOpenRouter(args: {
       itemsSummaryText: args.itemsSummaryText,
       roomDimensionsText: args.roomDimensionsText,
       artworkCount: args.artworkCount,
+      photographedItemLabels: planItemPhotos.map((entry) => entry.item.label),
     }),
   });
 
@@ -577,32 +704,34 @@ async function runWithOpenRouter(args: {
   const parsedPlan = parseJsonLeniently(rawPlanText);
 
   // Step 2: Real After room makeover image via OpenRouter
+  const selectedItemPhotos = selectItemPhotosRoundRobin(args.items, 8);
   const imageContent: Array<
     | { type: 'text'; text: string }
     | { type: 'image_url'; image_url: { url: string } }
-  > = [{ type: 'image_url', image_url: { url: args.primaryPhoto.fullUrl } }];
+  > = [
+    {
+      type: 'text',
+      text: 'BASE ROOM PHOTO (edit THIS exact room; keep architecture, walls, floors, windows, doors, lighting direction, and camera angle locked):',
+    },
+    { type: 'image_url', image_url: { url: args.primaryPhoto.fullUrl } },
+  ];
 
-  let itemPhotoCount = 0;
-  const itemPhotoRefs: string[] = [];
-  for (const item of args.items) {
-    const photos = getItemPhotoList(item);
-    const attachedIndices: number[] = [];
-    for (let pIdx = 0; pIdx < photos.length && itemPhotoCount < 6; pIdx++) {
-      const parsedItemImg = parseDataUrl(photos[pIdx]);
-      if (parsedItemImg) {
-        imageContent.push({ type: 'image_url', image_url: { url: parsedItemImg.fullUrl } });
-        attachedIndices.push(itemPhotoCount + 2);
-        itemPhotoCount++;
+  for (const entry of selectedItemPhotos) {
+    const sizeNote = entry.sizeText ? ` (${entry.sizeText})` : '';
+    const countLabel =
+      entry.photos.length > 1 ? `${entry.photos.length} angle photos` : 'photo';
+    imageContent.push({
+      type: 'text',
+      text: `EXACT OBJECT TO COPY AND PLACE — "${entry.item.label}"${sizeNote}: Copy this exact piece's color, material, shape, cushions, legs, and details from the following ${countLabel} (ignore its old background; do NOT substitute a generic lookalike):`,
+    });
+    for (const photo of entry.photos) {
+      if (entry.photos.length > 1) {
+        imageContent.push({
+          type: 'text',
+          text: `"${entry.item.label}" — angle ${photo.angleIndex} of ${entry.photos.length}:`,
+        });
       }
-    }
-    if (attachedIndices.length === 1) {
-      itemPhotoRefs.push(
-        `Reference image ${attachedIndices[0]} is the renter's actual "${item.label}". Match its shape, color, material, and style closely.`
-      );
-    } else if (attachedIndices.length > 1) {
-      itemPhotoRefs.push(
-        `Reference images ${attachedIndices.join(', ')} show the renter's actual "${item.label}" from multiple angles. Match its exact shape, color, fabric/material, and details closely.`
-      );
+      imageContent.push({ type: 'image_url', image_url: { url: photo.fullUrl } });
     }
   }
 
@@ -611,7 +740,7 @@ async function runWithOpenRouter(args: {
     text: buildImageEditPrompt({
       room: args.room,
       itemsSummaryText: args.itemsSummaryText,
-      itemPhotoRefs,
+      selectedItemPhotos,
       parsedPlan,
     }),
   });
@@ -680,25 +809,21 @@ async function runWithGemini(args: {
     });
   }
 
-  let attachedItemPhotos = 0;
-  for (const item of args.items) {
-    const photos = getItemPhotoList(item);
-    for (let pIdx = 0; pIdx < photos.length && attachedItemPhotos < 8; pIdx++) {
-      const parsedItemImg = parseDataUrl(photos[pIdx]);
-      if (parsedItemImg) {
-        const angleLabel =
-          photos.length > 1 ? ` (photo ${pIdx + 1} of ${photos.length})` : '';
-        planInput.push({
-          type: 'text',
-          text: `Photo of the renter's ${item.category.replace('_', ' ')}: "${item.label}"${angleLabel}`,
-        });
-        planInput.push({
-          type: 'image',
-          mime_type: parsedItemImg.mimeType,
-          data: parsedItemImg.data,
-        });
-        attachedItemPhotos++;
-      }
+  const planItemPhotos = selectItemPhotosRoundRobin(args.items, 10);
+  for (const entry of planItemPhotos) {
+    const sizeNote = entry.sizeText ? ` (${entry.sizeText})` : '';
+    for (const photo of entry.photos) {
+      const angleLabel =
+        photo.totalAngles > 1 ? ` — angle ${photo.angleIndex} of ${photo.totalAngles}` : '';
+      planInput.push({
+        type: 'text',
+        text: `Photo of the renter's ${entry.item.category.replace('_', ' ')}: "${entry.item.label}"${sizeNote}${angleLabel}`,
+      });
+      planInput.push({
+        type: 'image',
+        mime_type: photo.mimeType,
+        data: photo.data,
+      });
     }
   }
 
@@ -709,6 +834,7 @@ async function runWithGemini(args: {
       itemsSummaryText: args.itemsSummaryText,
       roomDimensionsText: args.roomDimensionsText,
       artworkCount: args.artworkCount,
+      photographedItemLabels: planItemPhotos.map((entry) => entry.item.label),
     }),
   });
 
@@ -727,6 +853,18 @@ async function runWithGemini(args: {
       schema: {
         type: 'object',
         properties: {
+          visualInventory: {
+            type: 'array',
+            description: 'Exact visual description of each item that has attached photo(s).',
+            items: {
+              type: 'object',
+              properties: {
+                itemLabel: { type: 'string' },
+                visualDescription: { type: 'string' },
+              },
+              required: ['itemLabel', 'visualDescription'],
+            },
+          },
           placementTips: {
             type: 'array',
             items: { type: 'string' },
@@ -794,7 +932,14 @@ async function runWithGemini(args: {
             description: 'Concrete placement directive for editing the primary room photo.',
           },
         },
-        required: ['placementTips', 'paintSuggestion', 'artGuide', 'clearanceFlags', 'layoutImagePrompt'],
+        required: [
+          'visualInventory',
+          'placementTips',
+          'paintSuggestion',
+          'artGuide',
+          'clearanceFlags',
+          'layoutImagePrompt',
+        ],
       },
     },
     store: false,
@@ -807,10 +952,15 @@ async function runWithGemini(args: {
   const parsedPlan = parseJsonLeniently(planRaw);
 
   // Step 2: Nano Banana 2 Lite (gemini-3.1-flash-lite-image) real room photo edit
+  const selectedItemPhotos = selectItemPhotosRoundRobin(args.items, 8);
   const imageInput: Array<
     | { type: 'text'; text: string }
     | { type: 'image'; mime_type: string; data: string }
   > = [
+    {
+      type: 'text',
+      text: 'BASE ROOM PHOTO (edit THIS exact room; keep architecture, walls, floors, windows, doors, lighting direction, and camera angle locked):',
+    },
     {
       type: 'image',
       mime_type: args.primaryPhoto.mimeType,
@@ -818,31 +968,26 @@ async function runWithGemini(args: {
     },
   ];
 
-  let itemPhotoCount = 0;
-  const itemPhotoRefs: string[] = [];
-  for (const item of args.items) {
-    const photos = getItemPhotoList(item);
-    const attachedIndices: number[] = [];
-    for (let pIdx = 0; pIdx < photos.length && itemPhotoCount < 6; pIdx++) {
-      const parsedItemImg = parseDataUrl(photos[pIdx]);
-      if (parsedItemImg) {
+  for (const entry of selectedItemPhotos) {
+    const sizeNote = entry.sizeText ? ` (${entry.sizeText})` : '';
+    const countLabel =
+      entry.photos.length > 1 ? `${entry.photos.length} angle photos` : 'photo';
+    imageInput.push({
+      type: 'text',
+      text: `EXACT OBJECT TO COPY AND PLACE — "${entry.item.label}"${sizeNote}: Copy this exact piece's color, material, shape, cushions, legs, and details from the following ${countLabel} (ignore its old background; do NOT substitute a generic lookalike):`,
+    });
+    for (const photo of entry.photos) {
+      if (entry.photos.length > 1) {
         imageInput.push({
-          type: 'image',
-          mime_type: parsedItemImg.mimeType,
-          data: parsedItemImg.data,
+          type: 'text',
+          text: `"${entry.item.label}" — angle ${photo.angleIndex} of ${entry.photos.length}:`,
         });
-        attachedIndices.push(itemPhotoCount + 2);
-        itemPhotoCount++;
       }
-    }
-    if (attachedIndices.length === 1) {
-      itemPhotoRefs.push(
-        `Reference image ${attachedIndices[0]} is the renter's actual "${item.label}". Match its shape, color, material, and style closely.`
-      );
-    } else if (attachedIndices.length > 1) {
-      itemPhotoRefs.push(
-        `Reference images ${attachedIndices.join(', ')} show the renter's actual "${item.label}" from multiple angles. Match its exact shape, color, fabric/material, and details closely.`
-      );
+      imageInput.push({
+        type: 'image',
+        mime_type: photo.mimeType,
+        data: photo.data,
+      });
     }
   }
 
@@ -851,7 +996,7 @@ async function runWithGemini(args: {
     text: buildImageEditPrompt({
       room: args.room,
       itemsSummaryText: args.itemsSummaryText,
-      itemPhotoRefs,
+      selectedItemPhotos,
       parsedPlan,
     }),
   });
@@ -898,20 +1043,7 @@ export async function handleMakeoverRequest(rawBody: unknown): Promise<MakeoverH
   const softItems = items.filter((i) => i.category === 'soft_furnishing');
 
   const describeItem = (item: ItemPayload) => {
-    const w = toTotalInches(item.widthFt, item.widthIn);
-    const d = toTotalInches(item.depthFt, item.depthIn);
-    const h = toTotalInches(item.heightFt, item.heightIn);
-    const sizeParts: string[] = [];
-    if (w > 0 && d > 0) {
-      sizeParts.push(
-        `${formatFtIn(item.widthFt, item.widthIn)} W × ${formatFtIn(item.depthFt, item.depthIn)} D`
-      );
-    } else if (w > 0) {
-      sizeParts.push(`${formatFtIn(item.widthFt, item.widthIn)} W`);
-    }
-    if (h > 0) {
-      sizeParts.push(`${formatFtIn(item.heightFt, item.heightIn)} H`);
-    }
+    const sizeText = formatItemSize(item);
     const photoCount = getItemPhotoList(item).length;
     const photoNote =
       photoCount === 1
@@ -919,7 +1051,7 @@ export async function handleMakeoverRequest(rawBody: unknown): Promise<MakeoverH
         : photoCount > 1
         ? ` (${photoCount} photos attached)`
         : '';
-    return `- ${item.label}${sizeParts.length ? ` · ${sizeParts.join(', ')}` : ' · size optional'}${photoNote}`;
+    return `- ${item.label}${sizeText ? ` · ${sizeText}` : ' · size not provided (estimate from photo)'}${photoNote}`;
   };
 
   const itemsSummaryText = [
@@ -934,12 +1066,27 @@ export async function handleMakeoverRequest(rawBody: unknown): Promise<MakeoverH
       : 'Artwork & mirrors: none listed',
   ].join('\n\n');
 
+  const dimensionsLine = mathSummary.hasRoomDims
+    ? `Dimensions: ${formatFtIn(room.lengthFt, room.lengthIn)} length × ${formatFtIn(room.widthFt, room.widthIn)} width × ${formatFtIn(room.heightFt, room.heightIn ?? 0)} ceiling height (approx. ${mathSummary.roomAreaSqFt} sq ft)`
+    : 'Dimensions: Not provided — estimate room proportions, ceiling height, and realistic furniture scale visually from the room photo(s) and item photo(s).';
+  const footprintLine =
+    mathSummary.hasRoomDims && mathSummary.sizedFurnitureCount > 0
+      ? `Furniture footprint: approx. ${mathSummary.furnitureFootprintSqFt} sq ft (${mathSummary.coveragePct}% of floor area)`
+      : mathSummary.sizedFurnitureCount > 0
+      ? `Furniture footprint (for items with measurements): approx. ${mathSummary.furnitureFootprintSqFt} sq ft`
+      : 'Furniture footprint: Estimate visually from the uploaded photos.';
+  const mathNotesLine = mathSummary.hasRoomDims
+    ? mathSummary.mathNotes.length > 0
+      ? mathSummary.mathNotes.join(' ')
+      : 'No hard dimension conflicts detected by math alone; still inspect doors, closets, windows, radiators, and walkways visually.'
+    : 'No room measurements were entered; rely strictly on visual inspection of the uploaded photos for doors, closets, windows, radiators, and walkways.';
+
   const roomDimensionsText = `Room type: ${room.type}
-Dimensions: ${formatFtIn(room.lengthFt, room.lengthIn)} length × ${formatFtIn(room.widthFt, room.widthIn)} width × ${formatFtIn(room.heightFt, room.heightIn ?? 0)} ceiling height (approx. ${mathSummary.roomAreaSqFt} sq ft)
-Furniture footprint: approx. ${mathSummary.furnitureFootprintSqFt} sq ft (${mathSummary.coveragePct}% of floor area)
+${dimensionsLine}
+${footprintLine}
 Obstacles noted by renter: ${room.obstacles.length > 0 ? room.obstacles.join(', ') : 'None checked (still check the room photos visually)'}
 Allowed to paint walls?: ${room.allowPaint ? 'YES — renter is open to a subtle, warm, renter-friendly paint refresh.' : 'NO — strictly keep the existing wall paint color unchanged.'}
-Dimension math notes: ${mathSummary.mathNotes.length > 0 ? mathSummary.mathNotes.join(' ') : 'No hard dimension conflicts detected by math alone; still inspect doors, closets, windows, radiators, and walkways visually.'}`;
+Dimension math notes: ${mathNotesLine}`;
 
   const aspectRatio = pickClosestAspectRatio(room.photos[0].width, room.photos[0].height);
   const provider: 'openrouter' | 'gemini' = process.env.OPENROUTER_API_KEY?.trim()

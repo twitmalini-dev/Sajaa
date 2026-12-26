@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { ArrowRight, ImagePlus, PaintRoller, Trash2, UploadCloud } from 'lucide-react';
 import { OBSTACLE_OPTIONS, ROOM_TYPES } from '../lib/presets';
-import { compressImageFile, computeRoomSqFt, createId, toTotalInches } from '../lib/storage';
+import { compressImageFile, computeRoomSqFt, createId } from '../lib/storage';
 import type { ObstacleOption, RoomPhoto, RoomState } from '../types';
 
 interface StepOneRoomProps {
@@ -96,10 +96,6 @@ export function StepOneRoom({ room, onChange, onNext }: StepOneRoomProps) {
   const handleContinue = () => {
     if (room.photos.length === 0) {
       setValidationError('Please upload at least 1 real photo of your room so we can build around your space.');
-      return;
-    }
-    if (toTotalInches(room.lengthFt, room.lengthIn) <= 0 || toTotalInches(room.widthFt, room.widthIn) <= 0) {
-      setValidationError('Please enter both your room length and width in feet and inches.');
       return;
     }
     setValidationError(null);
@@ -234,21 +230,26 @@ export function StepOneRoom({ room, onChange, onNext }: StepOneRoomProps) {
           <div className="bg-ivory border border-sand-border rounded-[16px] p-6 md:p-7 shadow-warm-soft space-y-7">
             {/* Dimensions */}
             <div>
-              <div className="flex items-baseline justify-between gap-4 mb-4">
-                <h2 className="font-display text-[22px] font-medium text-charcoal">
-                  Room dimensions
-                </h2>
-                {areaSqFt > 0 && (
-                  <span className="text-[13px] text-sage font-medium tabular-nums">
-                    About {areaSqFt} sq ft
-                  </span>
-                )}
+              <div className="mb-4">
+                <div className="flex items-baseline justify-between gap-4">
+                  <h2 className="font-display text-[22px] font-medium text-charcoal">
+                    Room dimensions
+                  </h2>
+                  {areaSqFt > 0 && (
+                    <span className="text-[13px] text-sage font-medium tabular-nums">
+                      About {areaSqFt} sq ft
+                    </span>
+                  )}
+                </div>
+                <p className="text-[13px] text-charcoal-muted mt-1">
+                  Optional — leave blank if you just want to work from your photos.
+                </p>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
                 <div>
                   <label className="block text-[14px] font-medium text-charcoal mb-2">
-                    Room length <span className="text-terracotta-deep">*</span>
+                    Room length <span className="text-[13px] font-normal text-charcoal-muted">(optional)</span>
                   </label>
                   <div className="grid grid-cols-2 gap-2.5">
                     <div className="relative">
@@ -288,7 +289,7 @@ export function StepOneRoom({ room, onChange, onNext }: StepOneRoomProps) {
 
                 <div>
                   <label className="block text-[14px] font-medium text-charcoal mb-2">
-                    Room width <span className="text-terracotta-deep">*</span>
+                    Room width <span className="text-[13px] font-normal text-charcoal-muted">(optional)</span>
                   </label>
                   <div className="grid grid-cols-2 gap-2.5">
                     <div className="relative">
