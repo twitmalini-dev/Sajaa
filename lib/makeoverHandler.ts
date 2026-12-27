@@ -532,21 +532,32 @@ function buildPlanInstructions(args: {
 
   return `${roomDimensionsText}\n\nBelongings the renter is bringing:\n${itemsSummaryText}${editNoteBlock}\n\nReturn a single valid JSON object with these exact keys:
 1. "visualInventory": ${inventoryInstruction}
-2. "placementTips": array of 3 to 5 warm, plain-English strings explaining where to place each item in THIS specific room photo and why (walkway clearance in inches/feet, natural light, focal point, keeping existing pieces working together).
+2. "placementTips": array of 1 to 2 very short, plain-English bullet sentences (max ~18 words each) explaining the key placement move for the uploaded item(s) in this room. Keep it crisp and scannable — no long paragraphs.
 3. "paintSuggestion": ${
     room.allowPaint
-      ? 'object with { "hasSuggestion": true, "summary": "1-2 calm sentences", "shades": [{ "name": "...", "hex": "#...", "reason": "..." }] } (1 to 2 warm, renter-friendly paint shades).'
+      ? 'object with { "hasSuggestion": true, "summary": "1 short sentence", "shades": [{ "name": "...", "hex": "#...", "reason": "short phrase" }] } (1 to 2 warm, renter-friendly paint shades).'
       : '{ "hasSuggestion": false, "summary": "", "shades": [] }. Do not suggest painting the walls.'
   }
 4. "artGuide": ${
     artworkCount > 0
-      ? 'array with one entry per artwork/mirror item listed above, each having { "itemLabel", "wallZone", "hangingHeightInches", "spacingInches", "groupingTip", "mountingMethod", "damageFreeNote" }. Use inches and renter-friendly damage-free mounting like Command strips, leaning frames on a console/dresser, or picture rails.'
-      : 'empty array [] since the renter did not add any artwork or mirrors.'
+      ? 'array with one concise entry per uploaded artwork/mirror item, each having { "itemLabel", "wallZone", "hangingHeightInches", "spacingInches", "groupingTip", "mountingMethod", "damageFreeNote" }. Keep every value short (a brief phrase in inches, renter-friendly damage-free mounting).'
+      : 'empty array [] since no artwork or mirrors were uploaded.'
   }
-5. "clearanceFlags": array of honest, practical concerns based on any provided ft/in measurements AND what you see visually in the room photo (doors, closet doors, windows, radiators/vents, tight walkways). If measurements were omitted, base clearance notes purely on visual cues from the photos and do not invent fake measurements. Each entry: { "itemLabel", "issueType", "explanation", "suggestion" }. Return [] ONLY if everything genuinely fits with comfortable walking room.
-6. "layoutImagePrompt": concise, concrete 1-paragraph art-direction prompt describing the exact final arrangement of the renter's items inside the primary room photo (where each piece sits relative to left wall, right wall, window, floor, back wall, rugs under furniture, art hung on the wall). Whenever an item has attached photo(s), refer to its exact color, material, and style from visualInventory so it is not replaced with a generic piece. If Allowed to paint walls is NO, explicitly instruct keeping the existing wall color unchanged.
+5. "clearanceFlags": array of honest, real fit issues ONLY if something genuinely looks too big or blocks a door/closet/window/radiator/walkway. Keep explanation and suggestion to 1 short sentence each. Return [] if everything looks like it fits comfortably.
+6. "layoutImagePrompt": concise, concrete 1-paragraph art-direction prompt describing the exact final arrangement of the uploaded items inside the primary room photo (where each piece sits relative to left wall, right wall, window, floor, back wall, rugs under furniture, art hung on the wall). Whenever an item has attached photo(s), refer to its exact color, material, and style from visualInventory so it is not replaced with a generic piece. If Allowed to paint walls is NO, explicitly instruct keeping the existing wall color unchanged.
 
 Never use the word "AI", never use all-caps shouting, and never push buying new furniture.`;
+}
+
+type EditStage = 'all' | 'floor' | 'finishing';
+
+function lookupVisualDescription(parsedPlan: MakeoverPlan, itemLabel: string): string {
+  if (!Array.isArray(parsedPlan.visualInventory)) return '';
+  const target = itemLabel.trim().toLowerCase();
+  const match = parsedPlan.visualInventory.find(
+    (entry) => entry && typeof entry.itemLabel === 'string' && entry.itemLabel.trim().toLowerCase() === target
+  );
+  return match?.visualDescription?.trim() || '';
 }
 
 function buildImageEditPrompt(args: {
@@ -555,27 +566,47 @@ function buildImageEditPrompt(args: {
   selectedItemPhotos: SelectedItemPhotoEntry[];
   referenceMapLines: string[];
   parsedPlan: MakeoverPlan;
+  stage: EditStage;
   editNote?: string;
 }): string {
-  const { room, itemsSummaryText, selectedItemPhotos, referenceMapLines, parsedPlan, editNote } = args;
-  const paintInstruction =
-    room.allowPaint &&
-    parsedPlan.paintSuggestion?.hasSuggestion &&
-    parsedPlan.paintSuggestion.shades?.length
-      ? `WALL PAINT: Repaint the main visible walls in a subtle, matte, renter-friendly shade of ${parsedPlan.paintSuggestion.shades[0].name} (${parsedPlan.paintSuggestion.shades[0].hex}). Keep ceilings, trim, doors, and windows crisp and unchanged.`
-      : `WALL PAINT: STRICTLY PRESERVE the exact existing wall color, paint finish, baseboards, trim, and texture from the original room photo. Do NOT repaint or tint the walls.`;
+  const { room, itemsSummaryText, selectedItemPhotos, referenceMapLines, parsedPlan, stage, editNote } = args;
 
-  const inventoryLines = Array.isArray(parsedPlan.visualInventory)
-    ? parsedPlan.visualInventory
-        .filter((entry) => entry && entry.itemLabel && entry.visualDescription)
-        .map((entry) => `- ${entry.itemLabel}: ${entry.visualDescription}`)
-    : [];
+  const paintInstruction =
+    stage === 'finishing'
+      ? `WALL PAINT & FURNITURE LOCK: Keep the walls, lighting, and ALL furniture/rugs already placed in IMAGE 1 completely unchanged.`
+      : room.allowPaint &&
+        parsedPlan.paintSuggestion?.hasSuggestion &&
+        parsedPlan.paintSuggestion.shades?.length
+      ? `WALL PAINT: Repaint the main visible walls in a subtle, matte, renter-friendly shade of ${parsedPlan.paintSuggestion.shades[0].name} (${parsedPlan.paintSuggestion.shades[0].hex}). Keep ceilings, trim, doors, and windows crisp and unchanged.`
+      : `WALL PAINT: STRICTLY PRESERVE the exact existing wall color, paint finish, baseboards, trim, and texture from IMAGE 1. Do NOT repaint or tint the walls.`;
+
+  const stageChecklist = selectedItemPhotos.map((entry, idx) => {
+    const visualDesc = lookupVisualDescription(parsedPlan, entry.item.label);
+    return `${idx + 1}. "${entry.item.label}"${visualDesc ? ` — ${visualDesc}` : ''}`;
+  });
+
+  const stageInventoryLines =
+    stage === 'finishing'
+      ? stageChecklist
+      : Array.isArray(parsedPlan.visualInventory)
+      ? parsedPlan.visualInventory
+          .filter((entry) => entry && entry.itemLabel && entry.visualDescription)
+          .map((entry) => `- ${entry.itemLabel}: ${entry.visualDescription}`)
+      : [];
 
   const photographedLabels = selectedItemPhotos.map((entry) => `"${entry.item.label}"`);
-  const copyDirective =
-    photographedLabels.length > 0
-      ? `STRICT OBJECT FIDELITY (HIGHEST PRIORITY): Place the EXACT real-world object(s) shown in the numbered reference images (${photographedLabels.join(', ')}) inside IMAGE 1 (the base room photo). Copy every photographed piece's exact color, fabric/upholstery, wood grain/tone, metal finish, cushion count, silhouette, legs, arms, frame, and pattern verbatim. Do NOT ignore or skip any photographed piece, do NOT blend two items together, do NOT copy the old background/floor/walls from the item reference photos, and do NOT substitute generic stock or invented lookalike furniture.`
-      : '';
+
+  const stageGoal =
+    stage === 'finishing'
+      ? `TASK: This is the finishing pass. IMAGE 1 already shows the renter's arranged room and furniture. KEEP every piece of furniture, rug, floor, window, and wall color in IMAGE 1 exactly where it is. Now add/hang/lean ONLY the uploaded artwork & mirror piece(s) (${photographedLabels.join(', ')}) onto the walls above or beside the furniture, matching their exact frames, colors, and artwork.`
+      : stage === 'floor'
+      ? `TASK: Reimagine and stage IMAGE 1 (the renter's real ${room.type.toLowerCase()} photo) by prominently placing the renter's exact uploaded furniture and soft furnishings (${photographedLabels.join(', ')}) inside this room. (Any framed artwork will be hung in a separate follow-up pass — focus 100% of your effort on placing the large furniture, tables, seating, and rugs right now!)`
+      : `TASK: Create a realistic edited photograph of IMAGE 1 (the BASE ROOM PHOTO) showing the renter's existing belongings arranged inside that exact room.`;
+
+  const reimagineDirective =
+    stage === 'finishing'
+      ? `STRICT ARTWORK FIDELITY: Reproduce the EXACT artwork/mirror image, colors, proportions, and frame style from each numbered reference photo. Ignore the old wall/background around the artwork in the reference photo. Hang at eye level or 6–8 in above furniture with realistic wall contact shadows.`
+      : `CLEAR & REIMAGINE THE FLOOR SPACE (HIGHEST PRIORITY): You MUST visibly place EVERY single photographed furniture piece listed below (${photographedLabels.join(', ')}) prominently inside the main floor area of IMAGE 1. Reimagine each piece from its uploaded photo angle into the correct 3D perspective, scale, and warm natural daylight of IMAGE 1 — ignore the background/floor/walls of the furniture photos! If IMAGE 1 already has existing furniture, boxes, or clutter sitting where a sofa, dining table, chair, or rug should go, cleanly remove or replace it so the renter's uploaded pieces are clearly visible and look like they belong in this room. Preserve each piece's exact color, upholstery/fabric, wood tone, cushion count, legs, arms, and silhouette. Never leave out a sofa, dining table, or major piece.`;
 
   const hasRoomDims =
     toTotalInches(room.lengthFt, room.lengthIn) > 0 &&
@@ -585,21 +616,28 @@ function buildImageEditPrompt(args: {
     : `ROOM SCALE: Exact dimensions were not entered — match realistic real-world proportions directly from IMAGE 1's architecture (door frames, windows, baseboards, and floor planks) and the uploaded item photos.`;
 
   return [
-    `TASK: Create a realistic edited photograph of IMAGE 1 (the BASE ROOM PHOTO) showing the renter's existing belongings arranged inside that exact room.`,
+    stageGoal,
     referenceMapLines.length > 0
       ? `REFERENCE IMAGE MAP:\n${referenceMapLines.join('\n')}`
       : '',
-    `ARCHITECTURE LOCK: Keep the exact same camera angle, lens perspective, ceiling, flooring, doors, closets, windows, radiators/vents, outlets, trim, and natural daylight direction from IMAGE 1. Do not widen the room or alter structural walls.`,
+    `ARCHITECTURE LOCK: Keep the exact same room shell, camera angle, ceiling, flooring, doors, windows, radiators/vents, and daylight direction from IMAGE 1. Do not widen the room or turn it into a different house.`,
     paintInstruction,
-    roomDimsLine,
-    copyDirective,
-    inventoryLines.length > 0
-      ? `EXACT VISUAL DETAILS OF UPLOADED PIECES (MUST MATCH):\n${inventoryLines.join('\n')}`
+    stage === 'finishing' ? '' : roomDimsLine,
+    reimagineDirective,
+    stageChecklist.length > 0
+      ? `MANDATORY VISIBLE CHECKLIST (EVERY ITEM MUST APPEAR IN THE OUTPUT PHOTO):\n${stageChecklist.join('\n')}`
       : '',
-    `ALL ITEMS TO PLACE:\n${itemsSummaryText}`,
-    editNote ? `REQUESTED REVISION FROM RENTER (MUST APPLY): ${editNote}` : '',
-    parsedPlan.layoutImagePrompt ? `ARRANGEMENT PLAN: ${parsedPlan.layoutImagePrompt}` : '',
-    `REALISM: Natural soft shadows under furniture and rugs, realistic floor contact, accurate perspective aligned to IMAGE 1's vanishing points, matching IMAGE 1's white balance and film grain. Do not add extra unrequested major furniture, do not cover doors/windows/radiators, and include no text, labels, or watermarks.`,
+    stage !== 'finishing' && stageInventoryLines.length > 0
+      ? `EXACT VISUAL DETAILS OF UPLOADED PIECES:\n${stageInventoryLines.join('\n')}`
+      : '',
+    stage === 'all' ? `ALL ITEMS TO PLACE:\n${itemsSummaryText}` : '',
+    stage !== 'finishing' && editNote
+      ? `REQUESTED REVISION FROM RENTER (MUST APPLY): ${editNote}`
+      : '',
+    stage !== 'finishing' && parsedPlan.layoutImagePrompt
+      ? `ARRANGEMENT PLAN: ${parsedPlan.layoutImagePrompt}`
+      : '',
+    `REALISM: Grounded contact shadows beneath every leg, chair, table, sofa, and frame; believable reflections and natural lighting matching IMAGE 1's white balance. No text, labels, collages, split-screens, or watermarks.`,
   ]
     .filter(Boolean)
     .join('\n\n');
@@ -726,85 +764,171 @@ async function runWithOpenRouter(args: {
   }
   const parsedPlan = parseJsonLeniently(rawPlanText);
 
-  // Step 2: Real After room makeover image via OpenRouter
-  const selectedItemPhotos = selectItemPhotosRoundRobin(args.items, 12);
-  const referenceMapLines: string[] = ['IMAGE 1: Base room photo to edit'];
-  let imageNumber = 1;
+  // Step 2: Furniture-first two-pass image staging via OpenRouter
+  const startedAt = Date.now();
+  const floorItems = args.items.filter((i) => i.category !== 'artwork');
+  const artworkItems = args.items.filter((i) => i.category === 'artwork');
+  const floorItemPhotos = selectItemPhotosRoundRobin(floorItems, 8);
+  const artworkItemPhotos = selectItemPhotosRoundRobin(artworkItems, 6);
 
-  const imageContent: Array<
-    | { type: 'text'; text: string }
-    | { type: 'image_url'; image_url: { url: string } }
-  > = [
-    {
-      type: 'text',
-      text: 'IMAGE 1 — BASE ROOM PHOTO (edit THIS exact room; keep architecture, walls, floors, windows, doors, lighting direction, and camera angle locked):',
-    },
-    { type: 'image_url', image_url: { url: args.primaryPhoto.fullUrl } },
-  ];
+  const runOpenRouterImagePass = async (
+    baseImageUrl: string,
+    stagePhotos: SelectedItemPhotoEntry[],
+    stage: EditStage
+  ): Promise<string | null> => {
+    const referenceMapLines: string[] = ['IMAGE 1: Base room photo to edit'];
+    let imageNumber = 1;
 
-  for (const entry of selectedItemPhotos) {
-    const sizeNote = entry.sizeText ? ` (${entry.sizeText})` : '';
-    for (const photo of entry.photos) {
-      imageNumber++;
-      const angleLabel =
-        entry.photos.length > 1 ? ` (angle ${photo.angleIndex} of ${entry.photos.length})` : '';
-      referenceMapLines.push(
-        `IMAGE ${imageNumber}: "${entry.item.label}"${sizeNote}${angleLabel} — copy this exact object verbatim into IMAGE 1`
-      );
-      imageContent.push({
+    const imageContent: Array<
+      | { type: 'text'; text: string }
+      | { type: 'image_url'; image_url: { url: string } }
+    > = [
+      {
         type: 'text',
-        text: `IMAGE ${imageNumber} — EXACT OBJECT TO COPY AND PLACE: "${entry.item.label}"${sizeNote}${angleLabel}. Copy this exact piece's color, material, shape, cushions, legs, and details into IMAGE 1 (ignore IMAGE ${imageNumber}'s background; do NOT substitute a generic lookalike):`,
-      });
-      imageContent.push({ type: 'image_url', image_url: { url: photo.fullUrl } });
-    }
-  }
-
-  const usedItemPhotoCount = imageNumber - 1;
-  const usedItemPhotoLabels = selectedItemPhotos.map((entry) => entry.item.label);
-  console.log('OpenRouter makeover image request:', {
-    imageModel,
-    usedItemPhotoCount,
-    usedItemPhotoLabels,
-    hasVisualInventory: Array.isArray(parsedPlan.visualInventory) && parsedPlan.visualInventory.length > 0,
-  });
-
-  imageContent.push({
-    type: 'text',
-    text: buildImageEditPrompt({
-      room: args.room,
-      itemsSummaryText: args.itemsSummaryText,
-      selectedItemPhotos,
-      referenceMapLines,
-      parsedPlan,
-      editNote: args.editNote,
-    }),
-  });
-
-  const imageResponse = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
-      model: imageModel,
-      messages: [{ role: 'user', content: imageContent }],
-      modalities: ['image', 'text'],
-      image_config: {
-        aspect_ratio: args.aspectRatio,
+        text:
+          stage === 'finishing'
+            ? 'IMAGE 1 — ALREADY-FURNISHED ROOM (keep all furniture, rugs, floor, and walls exactly as shown; only add the uploaded artwork/mirrors below):'
+            : 'IMAGE 1 — BASE ROOM PHOTO (reimagine this exact room by placing all uploaded furniture and pieces below inside it):',
       },
-    }),
-  });
+      { type: 'image_url', image_url: { url: baseImageUrl } },
+    ];
 
-  const imageJson = (await imageResponse.json().catch(() => ({}))) as {
-    error?: { message?: string; code?: number };
-    choices?: Array<{ message?: unknown }>;
+    for (const entry of stagePhotos) {
+      const sizeNote = entry.sizeText ? ` (${entry.sizeText})` : '';
+      const visualDesc = lookupVisualDescription(parsedPlan, entry.item.label);
+      const visualNote = visualDesc ? ` — appearance: ${visualDesc}` : '';
+      for (const photo of entry.photos) {
+        imageNumber++;
+        const angleLabel =
+          entry.photos.length > 1 ? ` (angle ${photo.angleIndex} of ${entry.photos.length})` : '';
+        referenceMapLines.push(
+          `IMAGE ${imageNumber}: MUST PLACE "${entry.item.label}"${sizeNote}${angleLabel}${visualNote}`
+        );
+        imageContent.push({
+          type: 'text',
+          text: `IMAGE ${imageNumber} — MUST REIMAGINE AND PLACE "${entry.item.label}"${sizeNote}${angleLabel}${visualNote} inside IMAGE 1 (extract this exact object, ignore IMAGE ${imageNumber}'s old background, adapt angle & lighting naturally to IMAGE 1):`,
+        });
+        imageContent.push({ type: 'image_url', image_url: { url: photo.fullUrl } });
+      }
+    }
+
+    console.log('OpenRouter makeover image pass:', {
+      stage,
+      imageModel,
+      photoCount: imageNumber - 1,
+      itemLabels: stagePhotos.map((entry) => entry.item.label),
+    });
+
+    imageContent.push({
+      type: 'text',
+      text: buildImageEditPrompt({
+        room: args.room,
+        itemsSummaryText: args.itemsSummaryText,
+        selectedItemPhotos: stagePhotos,
+        referenceMapLines,
+        parsedPlan,
+        stage,
+        editNote: args.editNote,
+      }),
+    });
+
+    const controller = new AbortController();
+    const timeoutMs = stage === 'finishing' ? 20_000 : 36_000;
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
+    try {
+      const imageResponse = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+        method: 'POST',
+        headers,
+        signal: controller.signal,
+        body: JSON.stringify({
+          model: imageModel,
+          messages: [{ role: 'user', content: imageContent }],
+          modalities: ['image', 'text'],
+          image_config: {
+            aspect_ratio: args.aspectRatio,
+          },
+        }),
+      });
+
+      const imageJson = (await imageResponse.json().catch(() => ({}))) as {
+        error?: { message?: string; code?: number };
+        choices?: Array<{ message?: unknown }>;
+      };
+
+      if (!imageResponse.ok) {
+        const errMsg =
+          imageJson.error?.message || `OpenRouter image request failed (${imageResponse.status})`;
+        console.error('OpenRouter image step failed:', {
+          stage,
+          status: imageResponse.status,
+          model: imageModel,
+          keyDiag,
+          errMsg,
+        });
+        throw new Error(`${imageResponse.status} ${errMsg} [${keyDiag}, model=${imageModel}]`);
+      }
+
+      return extractImageUrlFromOpenRouterMessage(imageJson.choices?.[0]?.message);
+    } finally {
+      clearTimeout(timeoutId);
+    }
   };
 
-  if (!imageResponse.ok) {
-    const errMsg = imageJson.error?.message || `OpenRouter image request failed (${imageResponse.status})`;
-    console.error('OpenRouter image step failed:', { status: imageResponse.status, model: imageModel, keyDiag, errMsg });
-    throw new Error(`${imageResponse.status} ${errMsg} [${keyDiag}, model=${imageModel}]`);
+  let afterImageUrl: string | null = null;
+  let usedItemPhotoCount = 0;
+  let usedItemPhotoLabels: string[] = [];
+
+  if (floorItemPhotos.length > 0 && artworkItemPhotos.length > 0) {
+    // Pass 1: Place sofa, dining table, seating, rugs first (never starved by artwork!)
+    const floorResultUrl = await runOpenRouterImagePass(
+      args.primaryPhoto.fullUrl,
+      floorItemPhotos,
+      'floor'
+    );
+    if (!floorResultUrl) {
+      throw new Error('OpenRouter did not return a makeover image preview. Please try again.');
+    }
+    afterImageUrl = floorResultUrl;
+    usedItemPhotoCount = floorItemPhotos.reduce((sum, e) => sum + e.photos.length, 0);
+    usedItemPhotoLabels = floorItemPhotos.map((e) => e.item.label);
+
+    // Pass 2: Hang/lean artwork on top of the furnished room (if time budget allows)
+    const elapsedMs = Date.now() - startedAt;
+    if (elapsedMs < 34_000) {
+      try {
+        const finishedUrl = await runOpenRouterImagePass(
+          floorResultUrl,
+          artworkItemPhotos,
+          'finishing'
+        );
+        if (finishedUrl) {
+          afterImageUrl = finishedUrl;
+          usedItemPhotoCount += artworkItemPhotos.reduce((sum, e) => sum + e.photos.length, 0);
+          usedItemPhotoLabels = [
+            ...usedItemPhotoLabels,
+            ...artworkItemPhotos.map((e) => e.item.label),
+          ];
+        }
+      } catch (finishingErr) {
+        console.warn('Pass 2 artwork finishing pass skipped, keeping Pass 1 furnished image:', finishingErr);
+      }
+    } else {
+      console.warn('Skipping Pass 2 artwork pass to stay within serverless timeout:', { elapsedMs });
+    }
+  } else {
+    const allPhotos =
+      floorItemPhotos.length > 0
+        ? floorItemPhotos
+        : artworkItemPhotos.length > 0
+        ? artworkItemPhotos
+        : [];
+    const singleStage: EditStage = floorItemPhotos.length > 0 ? 'floor' : 'all';
+    afterImageUrl = await runOpenRouterImagePass(args.primaryPhoto.fullUrl, allPhotos, singleStage);
+    usedItemPhotoCount = allPhotos.reduce((sum, e) => sum + e.photos.length, 0);
+    usedItemPhotoLabels = allPhotos.map((e) => e.item.label);
   }
 
-  const afterImageUrl = extractImageUrlFromOpenRouterMessage(imageJson.choices?.[0]?.message);
   if (!afterImageUrl) {
     throw new Error('OpenRouter did not return a makeover image preview. Please try again.');
   }
@@ -993,73 +1117,129 @@ async function runWithGemini(args: {
   }
   const parsedPlan = parseJsonLeniently(planRaw);
 
-  // Step 2: Nano Banana 2 Lite (gemini-3.1-flash-lite-image) real room photo edit
-  const selectedItemPhotos = selectItemPhotosRoundRobin(args.items, 12);
-  const referenceMapLines: string[] = ['IMAGE 1: Base room photo to edit'];
-  let imageNumber = 1;
+  // Step 2: Furniture-first two-pass image staging via Gemini
+  const floorItems = args.items.filter((i) => i.category !== 'artwork');
+  const artworkItems = args.items.filter((i) => i.category === 'artwork');
+  const floorItemPhotos = selectItemPhotosRoundRobin(floorItems, 8);
+  const artworkItemPhotos = selectItemPhotosRoundRobin(artworkItems, 6);
 
-  const imageInput: Array<
-    | { type: 'text'; text: string }
-    | { type: 'image'; mime_type: string; data: string }
-  > = [
-    {
-      type: 'text',
-      text: 'IMAGE 1 — BASE ROOM PHOTO (edit THIS exact room; keep architecture, walls, floors, windows, doors, lighting direction, and camera angle locked):',
-    },
-    {
-      type: 'image',
-      mime_type: args.primaryPhoto.mimeType,
-      data: args.primaryPhoto.data,
-    },
-  ];
+  const runGeminiImagePass = async (
+    basePhoto: { mimeType: string; data: string },
+    stagePhotos: SelectedItemPhotoEntry[],
+    stage: EditStage
+  ): Promise<string | null> => {
+    const referenceMapLines: string[] = ['IMAGE 1: Base room photo to edit'];
+    let imageNumber = 1;
 
-  for (const entry of selectedItemPhotos) {
-    const sizeNote = entry.sizeText ? ` (${entry.sizeText})` : '';
-    for (const photo of entry.photos) {
-      imageNumber++;
-      const angleLabel =
-        entry.photos.length > 1 ? ` (angle ${photo.angleIndex} of ${entry.photos.length})` : '';
-      referenceMapLines.push(
-        `IMAGE ${imageNumber}: "${entry.item.label}"${sizeNote}${angleLabel} — copy this exact object verbatim into IMAGE 1`
-      );
-      imageInput.push({
+    const imageInput: Array<
+      | { type: 'text'; text: string }
+      | { type: 'image'; mime_type: string; data: string }
+    > = [
+      {
         type: 'text',
-        text: `IMAGE ${imageNumber} — EXACT OBJECT TO COPY AND PLACE: "${entry.item.label}"${sizeNote}${angleLabel}. Copy this exact piece's color, material, shape, cushions, legs, and details into IMAGE 1 (ignore IMAGE ${imageNumber}'s background; do NOT substitute a generic lookalike):`,
-      });
-      imageInput.push({
+        text:
+          stage === 'finishing'
+            ? 'IMAGE 1 — ALREADY-FURNISHED ROOM (keep all furniture, rugs, floor, and walls exactly as shown; only add the uploaded artwork/mirrors below):'
+            : 'IMAGE 1 — BASE ROOM PHOTO (reimagine this exact room by placing all uploaded furniture and pieces below inside it):',
+      },
+      {
         type: 'image',
-        mime_type: photo.mimeType,
-        data: photo.data,
-      });
+        mime_type: basePhoto.mimeType,
+        data: basePhoto.data,
+      },
+    ];
+
+    for (const entry of stagePhotos) {
+      const sizeNote = entry.sizeText ? ` (${entry.sizeText})` : '';
+      const visualDesc = lookupVisualDescription(parsedPlan, entry.item.label);
+      const visualNote = visualDesc ? ` — appearance: ${visualDesc}` : '';
+      for (const photo of entry.photos) {
+        imageNumber++;
+        const angleLabel =
+          entry.photos.length > 1 ? ` (angle ${photo.angleIndex} of ${entry.photos.length})` : '';
+        referenceMapLines.push(
+          `IMAGE ${imageNumber}: MUST PLACE "${entry.item.label}"${sizeNote}${angleLabel}${visualNote}`
+        );
+        imageInput.push({
+          type: 'text',
+          text: `IMAGE ${imageNumber} — MUST REIMAGINE AND PLACE "${entry.item.label}"${sizeNote}${angleLabel}${visualNote} inside IMAGE 1 (extract this exact object, ignore IMAGE ${imageNumber}'s old background, adapt angle & lighting naturally to IMAGE 1):`,
+        });
+        imageInput.push({
+          type: 'image',
+          mime_type: photo.mimeType,
+          data: photo.data,
+        });
+      }
     }
+
+    imageInput.push({
+      type: 'text',
+      text: buildImageEditPrompt({
+        room: args.room,
+        itemsSummaryText: args.itemsSummaryText,
+        selectedItemPhotos: stagePhotos,
+        referenceMapLines,
+        parsedPlan,
+        stage,
+        editNote: args.editNote,
+      }),
+    });
+
+    const imageInteraction = await ai.interactions.create({
+      model: 'gemini-3.1-flash-lite-image',
+      input: imageInput,
+      response_format: {
+        type: 'image',
+        aspect_ratio: args.aspectRatio,
+      },
+      store: false,
+    });
+
+    return extractImageDataUrlFromInteraction(imageInteraction);
+  };
+
+  let afterImageUrl: string | null = null;
+  let usedItemPhotoCount = 0;
+  let usedItemPhotoLabels: string[] = [];
+
+  if (floorItemPhotos.length > 0 && artworkItemPhotos.length > 0) {
+    const floorResultUrl = await runGeminiImagePass(args.primaryPhoto, floorItemPhotos, 'floor');
+    if (!floorResultUrl) {
+      throw new Error('The image model did not return a preview image. Please try again.');
+    }
+    afterImageUrl = floorResultUrl;
+    usedItemPhotoCount = floorItemPhotos.reduce((sum, e) => sum + e.photos.length, 0);
+    usedItemPhotoLabels = floorItemPhotos.map((e) => e.item.label);
+
+    const parsedFloorImg = parseDataUrl(floorResultUrl);
+    if (parsedFloorImg) {
+      try {
+        const finishedUrl = await runGeminiImagePass(parsedFloorImg, artworkItemPhotos, 'finishing');
+        if (finishedUrl) {
+          afterImageUrl = finishedUrl;
+          usedItemPhotoCount += artworkItemPhotos.reduce((sum, e) => sum + e.photos.length, 0);
+          usedItemPhotoLabels = [
+            ...usedItemPhotoLabels,
+            ...artworkItemPhotos.map((e) => e.item.label),
+          ];
+        }
+      } catch (finishingErr) {
+        console.warn('Gemini Pass 2 artwork pass skipped, keeping Pass 1 furnished image:', finishingErr);
+      }
+    }
+  } else {
+    const allPhotos =
+      floorItemPhotos.length > 0
+        ? floorItemPhotos
+        : artworkItemPhotos.length > 0
+        ? artworkItemPhotos
+        : [];
+    const singleStage: EditStage = floorItemPhotos.length > 0 ? 'floor' : 'all';
+    afterImageUrl = await runGeminiImagePass(args.primaryPhoto, allPhotos, singleStage);
+    usedItemPhotoCount = allPhotos.reduce((sum, e) => sum + e.photos.length, 0);
+    usedItemPhotoLabels = allPhotos.map((e) => e.item.label);
   }
 
-  const usedItemPhotoCount = imageNumber - 1;
-  const usedItemPhotoLabels = selectedItemPhotos.map((entry) => entry.item.label);
-
-  imageInput.push({
-    type: 'text',
-    text: buildImageEditPrompt({
-      room: args.room,
-      itemsSummaryText: args.itemsSummaryText,
-      selectedItemPhotos,
-      referenceMapLines,
-      parsedPlan,
-      editNote: args.editNote,
-    }),
-  });
-
-  const imageInteraction = await ai.interactions.create({
-    model: 'gemini-3.1-flash-lite-image',
-    input: imageInput,
-    response_format: {
-      type: 'image',
-      aspect_ratio: args.aspectRatio,
-    },
-    store: false,
-  });
-
-  const afterImageUrl = extractImageDataUrlFromInteraction(imageInteraction);
   if (!afterImageUrl) {
     throw new Error('The image model did not return a preview image. Please try again.');
   }
