@@ -84,9 +84,34 @@ export interface MakeoverView {
   afterImageUrl: string;
 }
 
+export type FloorPlanWall = 'top' | 'right' | 'bottom' | 'left' | 'center';
+
+export interface FloorPlanItem {
+  label: string;
+  category: ItemCategory;
+  wall: FloorPlanWall;
+  offsetPct: number;
+  yPct?: number;
+  widthFt?: number | null;
+  depthFt?: number | null;
+}
+
+export interface FloorPlanData {
+  wallLabels: {
+    top: string;
+    right: string;
+    bottom: string;
+    left: string;
+  };
+  hasWindowOnTop: boolean;
+  hasDoorOnBottom: boolean;
+  placements: FloorPlanItem[];
+}
+
 export interface MakeoverResult {
   afterImageUrl: string;
   afterViews?: MakeoverView[];
+  floorPlan?: FloorPlanData | null;
   placementTips: string[];
   paintSuggestion: PaintSuggestion | null;
   artGuide: ArtGuideEntry[];

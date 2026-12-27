@@ -8,8 +8,14 @@ import {
 } from 'lucide-react';
 import { PAINT_SWATCHES } from '../lib/presets';
 import { formatFtIn } from '../lib/storage';
-import type { BelongingItem, MakeoverResult, PaintColorChoice, RoomState } from '../types';
+import type {
+  BelongingItem,
+  MakeoverResult,
+  PaintColorChoice,
+  RoomState,
+} from '../types';
 import { BeforeAfterSlider } from './BeforeAfterSlider';
+import { FloorPlanCard } from './FloorPlanCard';
 
 interface StepThreeMakeoverProps {
   room: RoomState;
@@ -97,15 +103,8 @@ export function StepThreeMakeover({
             {LOADING_MESSAGES[messageIdx]}
           </h1>
           <p className="mt-4 text-[15px] leading-relaxed text-charcoal-muted max-w-[44ch] mx-auto">
-            We’re arranging{' '}
-            {room.photos.length === 1
-              ? `your ${room.type.toLowerCase()}`
-              : room.photos.length === 2
-              ? `both views of your ${room.type.toLowerCase()}`
-              : `all ${room.photos.length} views of your ${room.type.toLowerCase()}`}
-            {hasRoomDims ? ` (${roomDimsDisplay})` : ''} using your {items.length}{' '}
-            {items.length === 1 ? 'piece' : 'pieces'}. This usually takes{' '}
-            {room.photos.length > 1 ? '25–50 seconds.' : '15–30 seconds.'}
+            We’re arranging your {room.type.toLowerCase()}
+            {hasRoomDims ? ` (${roomDimsDisplay})` : ''}, mapping all 4 walls on your 2D floor plan, and hanging finishing touches. This usually takes 20–40 seconds.
           </p>
         </div>
       </section>
@@ -234,75 +233,16 @@ export function StepThreeMakeover({
         </div>
       </div>
 
-      {/* CORE FEATURE: Full-width 2-column desktop layout */}
+      {/* CORE FEATURE: Single consistent photo makeover + exact 2D floor plan */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-9 items-start mb-10">
-        {/* Left: Before / After Slider(s) for all uploaded room views (up to 4 walls) */}
-        <div className="lg:col-span-8 space-y-5">
-          <div
-            className={`grid gap-5 ${
-              room.photos.length > 1 ? 'grid-cols-1 md:grid-cols-2' : 'grid-cols-1'
-            }`}
-          >
-            {room.photos.map((photo, index) => {
-              const viewTitle = photo.label?.trim() || `View ${index + 1}`;
-              const matchedAfterUrl =
-                result.afterViews?.find((v) => v.photoId === photo.id)?.afterImageUrl ||
-                (index === 0 ? result.afterImageUrl : '');
-
-              if (!matchedAfterUrl) {
-                return (
-                  <div
-                    key={photo.id}
-                    className="bg-ivory border border-sand-border rounded-[16px] p-4 space-y-3 shadow-warm-soft"
-                  >
-                    <div className="flex items-center justify-between gap-3">
-                      <p className="text-[13px] font-semibold text-charcoal">{viewTitle}</p>
-                      <button
-                        type="button"
-                        onClick={onRegenerate}
-                        className="text-[12px] font-medium text-sage hover:text-sage-hover underline cursor-pointer"
-                      >
-                        Generate view
-                      </button>
-                    </div>
-                    <div className="flex items-center gap-3 text-[13px] text-charcoal-muted">
-                      <img
-                        src={photo.dataUrl}
-                        alt={viewTitle}
-                        referrerPolicy="no-referrer"
-                        className="w-24 h-16 rounded-[8px] object-cover border border-sand-border shrink-0"
-                      />
-                      <p>
-                        Click Regenerate to create a makeover preview for {viewTitle}.
-                      </p>
-                    </div>
-                  </div>
-                );
-              }
-
-              return (
-                <div key={photo.id} className="space-y-2">
-                  {(room.photos.length > 1 || photo.label?.trim()) && (
-                    <p className="text-[13px] font-semibold text-charcoal">
-                      {viewTitle}
-                      {room.photos.length > 1 && (
-                        <span className="font-normal text-charcoal-muted">
-                          {' '}
-                          · {index + 1} of {room.photos.length}
-                        </span>
-                      )}
-                    </p>
-                  )}
-                  <BeforeAfterSlider
-                    beforeUrl={photo.dataUrl || primaryPhotoUrl}
-                    afterUrl={matchedAfterUrl}
-                    beforeAlt={`${viewTitle}: your original ${room.type.toLowerCase()} photo`}
-                    afterAlt={`${viewTitle}: your rearranged ${room.type.toLowerCase()} preview`}
-                  />
-                </div>
-              );
-            })}
-          </div>
+        {/* Left: Main Before / After Slider */}
+        <div className="lg:col-span-7 space-y-4">
+          <BeforeAfterSlider
+            beforeUrl={primaryPhotoUrl}
+            afterUrl={result.afterImageUrl}
+            beforeAlt={`Your original ${room.type.toLowerCase()} photo`}
+            afterAlt={`Your rearranged ${room.type.toLowerCase()} preview`}
+          />
 
           {/* Direct edit request form */}
           <form
@@ -346,8 +286,13 @@ export function StepThreeMakeover({
           </form>
         </div>
 
-        {/* Right: Clean wall paint controls (no layout notes) */}
-        <div className="lg:col-span-4 bg-ivory border border-sand-border rounded-[16px] p-6 shadow-warm-soft space-y-5">
+        {/* Right: Exact 2D floor plan + wall paint controls */}
+        <div className="lg:col-span-5 space-y-5">
+          {result.floorPlan && (
+            <FloorPlanCard room={room} floorPlan={result.floorPlan} />
+          )}
+
+          <div className="bg-ivory border border-sand-border rounded-[16px] p-6 shadow-warm-soft space-y-5">
           <div className="flex items-center justify-between gap-4">
             <div className="space-y-0.5">
               <div className="flex items-center gap-2 text-[15px] font-medium text-charcoal">
@@ -432,6 +377,7 @@ export function StepThreeMakeover({
               </div>
             </div>
           )}
+          </div>
         </div>
       </div>
 

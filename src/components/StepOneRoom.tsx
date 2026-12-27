@@ -248,7 +248,7 @@ export function StepOneRoom({ room, onChange, onNext }: StepOneRoomProps) {
             )}
           </div>
           <p className="text-[13px] leading-relaxed text-charcoal-muted px-1">
-            Tip: Upload up to 4 walls (for example: entry door side, window side, left wall, and right wall) and we’ll generate a makeover preview for every side you add.
+            Tip: View 1 is used for your main photo makeover (so pick the angle showing the main wall and window if you have one). Extra photo labels name the walls on your 2D floor plan.
           </p>
         </div>
 

@@ -118,37 +118,23 @@ export default function App() {
         );
       }
 
-      // Compress returned makeover image(s) slightly for reliable localStorage caching
-      const rawViews =
-        Array.isArray(data.afterViews) && data.afterViews.length > 0
-          ? data.afterViews.filter(
-              (v): v is { photoId: string; afterImageUrl: string } =>
-                Boolean(v && typeof v.photoId === 'string' && typeof v.afterImageUrl === 'string' && v.afterImageUrl)
-            )
-          : [{ photoId: roomToUse.photos[0]?.id || 'photo_1', afterImageUrl: data.afterImageUrl }];
+      // Compress returned makeover image slightly for reliable localStorage caching
+      let cachedAfterUrl = data.afterImageUrl;
+      try {
+        const compressed = await compressDataUrl(data.afterImageUrl, 1200, 0.8);
+        cachedAfterUrl = compressed.dataUrl;
+      } catch {
+        // Keep original dataUrl if recompression isn't needed or fails
+      }
 
-      const maxCachedDim = rawViews.length > 2 ? 960 : 1080;
-      const cachedQuality = rawViews.length > 2 ? 0.72 : 0.78;
-      const cachedViews = await Promise.all(
-        rawViews.map(async (view) => {
-          try {
-            const compressed = await compressDataUrl(
-              view.afterImageUrl,
-              maxCachedDim,
-              cachedQuality
-            );
-            return { photoId: view.photoId, afterImageUrl: compressed.dataUrl };
-          } catch {
-            return view;
-          }
-        })
-      );
-
-      const cachedAfterUrl = cachedViews[0]?.afterImageUrl || data.afterImageUrl;
+      const cachedViews = [
+        { photoId: roomToUse.photos[0]?.id || 'photo_1', afterImageUrl: cachedAfterUrl },
+      ];
 
       const nextResult: MakeoverResult = {
         afterImageUrl: cachedAfterUrl,
         afterViews: cachedViews,
+        floorPlan: data.floorPlan ?? null,
         placementTips: Array.isArray(data.placementTips) ? data.placementTips : [],
         paintSuggestion: data.paintSuggestion ?? null,
         artGuide: Array.isArray(data.artGuide) ? data.artGuide : [],
