@@ -16,6 +16,11 @@ export interface RoomPhoto {
   height: number;
 }
 
+export interface PaintColorChoice {
+  name: string;
+  hex: string;
+}
+
 export interface RoomState {
   type: RoomType;
   lengthFt: number;
@@ -26,6 +31,7 @@ export interface RoomState {
   heightIn: number;
   obstacles: ObstacleOption[];
   allowPaint: boolean;
+  paintColor?: PaintColorChoice | null;
   photos: RoomPhoto[];
 }
 

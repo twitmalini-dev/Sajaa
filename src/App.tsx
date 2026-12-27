@@ -16,6 +16,7 @@ import type {
   AppView,
   BelongingItem,
   MakeoverResult,
+  PaintColorChoice,
   RoomState,
   SajaaDraft,
   StudioStep,
@@ -174,6 +175,16 @@ export default function App() {
     void runMakeover(nextRoom);
   };
 
+  const handleSelectPaintColorAndRegenerate = (paintColor: PaintColorChoice | null) => {
+    const nextRoom: RoomState = {
+      ...draft.room,
+      allowPaint: true,
+      paintColor,
+    };
+    setDraft((prev) => ({ ...prev, room: nextRoom }));
+    void runMakeover(nextRoom);
+  };
+
   const handleStartNewRoom = () => {
     clearDraft();
     setDraft(createEmptyDraft());
@@ -244,6 +255,7 @@ export default function App() {
               isGenerating={isGenerating}
               error={generationError}
               onTogglePaintAndRegenerate={handleTogglePaintAndRegenerate}
+              onSelectPaintColor={handleSelectPaintColorAndRegenerate}
               onRegenerate={() => void runMakeover()}
               onApplyEditNote={(note) => void runMakeover(undefined, undefined, note)}
               onEditRoom={() => {

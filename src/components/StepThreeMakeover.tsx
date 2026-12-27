@@ -6,8 +6,9 @@ import {
   RefreshCw,
   RotateCcw,
 } from 'lucide-react';
-import { formatFtIn, getItemPhotos } from '../lib/storage';
-import type { BelongingItem, MakeoverResult, RoomState } from '../types';
+import { PAINT_SWATCHES } from '../lib/presets';
+import { formatFtIn } from '../lib/storage';
+import type { BelongingItem, MakeoverResult, PaintColorChoice, RoomState } from '../types';
 import { BeforeAfterSlider } from './BeforeAfterSlider';
 
 interface StepThreeMakeoverProps {
@@ -17,6 +18,7 @@ interface StepThreeMakeoverProps {
   isGenerating: boolean;
   error: string | null;
   onTogglePaintAndRegenerate: (nextAllowPaint: boolean) => void;
+  onSelectPaintColor: (paintColor: PaintColorChoice | null) => void;
   onRegenerate: () => void;
   onApplyEditNote: (editNote: string) => void;
   onEditRoom: () => void;
@@ -38,6 +40,7 @@ export function StepThreeMakeover({
   isGenerating,
   error,
   onTogglePaintAndRegenerate,
+  onSelectPaintColor,
   onRegenerate,
   onApplyEditNote,
   onEditRoom,
@@ -60,9 +63,6 @@ export function StepThreeMakeover({
   }, [isGenerating]);
 
   const primaryPhotoUrl = room.photos[0]?.dataUrl ?? '';
-  const photographedItems = items
-    .map((item) => ({ item, photos: getItemPhotos(item) }))
-    .filter((entry) => entry.photos.length > 0);
   const lengthStr = formatFtIn(room.lengthFt, room.lengthIn);
   const widthStr = formatFtIn(room.widthFt, room.widthIn);
   const hasRoomDims = Boolean(lengthStr && widthStr);
@@ -253,39 +253,6 @@ export function StepThreeMakeover({
             </div>
           )}
 
-          {photographedItems.length > 0 && (
-            <div className="bg-oatmeal/35 border border-sand-border/70 rounded-[12px] p-3.5 space-y-2.5">
-              <p className="text-[12px] font-medium text-charcoal">
-                Referenced from your uploaded photos ({photographedItems.reduce((sum, e) => sum + e.photos.length, 0)})
-              </p>
-              <div className="flex flex-wrap gap-2.5">
-                {photographedItems.map(({ item, photos }) => (
-                  <div
-                    key={item.id}
-                    className="flex items-center gap-2 bg-ivory border border-sand-border/80 rounded-[10px] pr-2.5 p-1"
-                  >
-                    <img
-                      src={photos[0]}
-                      alt={item.label}
-                      referrerPolicy="no-referrer"
-                      className="w-10 h-10 rounded-[7px] object-cover border border-sand-border/60 shrink-0"
-                    />
-                    <div className="min-w-0">
-                      <p className="text-[12px] font-medium text-charcoal truncate max-w-[140px]">
-                        {item.label}
-                      </p>
-                      {photos.length > 1 && (
-                        <p className="text-[11px] text-charcoal-muted tabular-nums">
-                          {photos.length} angles
-                        </p>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
           {/* Direct edit request form */}
           <form
             onSubmit={(e) => {
@@ -323,7 +290,7 @@ export function StepThreeMakeover({
               </button>
             </div>
             <p className="text-[12px] text-charcoal-muted">
-              Keeps your uploaded room and furniture photos — or use Edit room / Edit items above to swap photos or sizes.
+              Keeps your uploaded room photo and selected items — or use Edit room / Edit items above to adjust details.
             </p>
           </form>
         </div>
@@ -427,6 +394,33 @@ export function StepThreeMakeover({
                 />
               </button>
             </div>
+
+            {room.allowPaint && (
+              <div className="mt-3.5 flex flex-wrap gap-2">
+                {PAINT_SWATCHES.map((swatch) => {
+                  const active = room.paintColor?.hex === swatch.hex;
+                  return (
+                    <button
+                      key={swatch.hex}
+                      type="button"
+                      onClick={() => onSelectPaintColor(swatch)}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[9px] text-[12px] border transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-sage-soft border-sage text-charcoal font-medium'
+                          : 'bg-linen/80 border-sand-border text-charcoal-muted hover:text-charcoal'
+                      }`}
+                    >
+                      <span
+                        className="w-3 h-3 rounded-full border border-charcoal/20 shrink-0"
+                        style={{ backgroundColor: swatch.hex }}
+                        aria-hidden="true"
+                      />
+                      <span>{swatch.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
       </div>

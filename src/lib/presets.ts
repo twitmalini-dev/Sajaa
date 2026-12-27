@@ -15,6 +15,15 @@ export const OBSTACLE_OPTIONS: ObstacleOption[] = [
   'Radiator/Vent',
 ];
 
+export const PAINT_SWATCHES: Array<{ name: string; hex: string }> = [
+  { name: 'Sage olive', hex: '#7D9075' },
+  { name: 'Terracotta clay', hex: '#C27A5E' },
+  { name: 'Dusty blue', hex: '#7B93A6' },
+  { name: 'Warm greige', hex: '#AEA393' },
+  { name: 'Soft ochre', hex: '#CFA862' },
+  { name: 'Deep forest', hex: '#4B614C' },
+];
+
 export interface ItemPreset {
   category: ItemCategory;
   label: string;
@@ -100,6 +109,51 @@ export const ITEM_PRESETS: Record<ItemCategory, ItemPreset[]> = {
       widthIn: 0,
       depthFt: 2,
       depthIn: 0,
+    },
+    {
+      category: 'furniture',
+      label: 'Dining table',
+      displayMeta: '5ft × 3ft',
+      widthFt: 5,
+      widthIn: 0,
+      depthFt: 3,
+      depthIn: 0,
+    },
+    {
+      category: 'furniture',
+      label: 'Dining chairs (4)',
+      displayMeta: 'Size optional',
+      widthFt: null,
+      widthIn: null,
+      depthFt: null,
+      depthIn: null,
+    },
+    {
+      category: 'furniture',
+      label: 'TV console',
+      displayMeta: '5ft × 1ft 6in',
+      widthFt: 5,
+      widthIn: 0,
+      depthFt: 1,
+      depthIn: 6,
+    },
+    {
+      category: 'furniture',
+      label: 'Side table',
+      displayMeta: '1ft 8in × 1ft 8in',
+      widthFt: 1,
+      widthIn: 8,
+      depthFt: 1,
+      depthIn: 8,
+    },
+    {
+      category: 'furniture',
+      label: 'Nightstand',
+      displayMeta: '1ft 8in × 1ft 6in',
+      widthFt: 1,
+      widthIn: 8,
+      depthFt: 1,
+      depthIn: 6,
     },
   ],
   soft_furnishing: [

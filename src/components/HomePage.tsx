@@ -161,7 +161,7 @@ export function HomePage({ onOpenStudio, hasSavedDraft, onStartOver }: HomePageP
                       Add what you’re bringing
                     </p>
                     <p className="text-[14px] leading-relaxed text-charcoal-muted mt-1">
-                      List the sofa, bed, rug, and frames you already own—quick presets or your own photos.
+                      Pick the sofa, dining table, bed, rug, and frames from the list to match what you own.
                     </p>
                   </div>
                 </li>
@@ -266,7 +266,7 @@ export function HomePage({ onOpenStudio, hasSavedDraft, onStartOver }: HomePageP
               Tell us what you’re bringing.
             </h3>
             <p className="mt-3 text-[15px] leading-[1.65] text-charcoal-muted">
-              Tap quick presets or upload photos of your own furniture, rugs, curtains, and artwork. Only furniture dimensions are required so we can keep the scale honest.
+              Select your furniture, rugs, curtains, and artwork from the list — add optional measurements in ft &amp; in if you have them.
             </p>
           </article>
 

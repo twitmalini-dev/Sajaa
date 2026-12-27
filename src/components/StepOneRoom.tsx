@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { ArrowRight, ImagePlus, PaintRoller, Trash2, UploadCloud } from 'lucide-react';
-import { OBSTACLE_OPTIONS, ROOM_TYPES } from '../lib/presets';
+import { OBSTACLE_OPTIONS, PAINT_SWATCHES, ROOM_TYPES } from '../lib/presets';
 import { compressImageFile, computeRoomSqFt, createId } from '../lib/storage';
 import type { ObstacleOption, RoomPhoto, RoomState } from '../types';
 
@@ -460,6 +460,49 @@ export function StepOneRoom({ room, onChange, onNext }: StepOneRoomProps) {
                   />
                 </button>
               </div>
+
+              {room.allowPaint && (
+                <div className="mt-4 pt-4 border-t border-sand-border/50 space-y-2.5">
+                  <p className="text-[13px] font-medium text-charcoal">
+                    Pick a wall paint color (applied in your makeover)
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onChange({ ...room, paintColor: null })}
+                      className={`px-3 py-1.5 rounded-[10px] text-[13px] border transition-colors cursor-pointer ${
+                        !room.paintColor
+                          ? 'bg-sage-soft border-sage text-sage font-medium'
+                          : 'bg-linen/70 border-sand-border text-charcoal-muted hover:text-charcoal'
+                      }`}
+                    >
+                      Suggest for me
+                    </button>
+                    {PAINT_SWATCHES.map((swatch) => {
+                      const active = room.paintColor?.hex === swatch.hex;
+                      return (
+                        <button
+                          key={swatch.hex}
+                          type="button"
+                          onClick={() => onChange({ ...room, paintColor: swatch })}
+                          className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-[10px] text-[13px] border transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-sage-soft border-sage text-charcoal font-medium'
+                              : 'bg-linen/70 border-sand-border text-charcoal-muted hover:text-charcoal'
+                          }`}
+                        >
+                          <span
+                            className="w-3.5 h-3.5 rounded-full border border-charcoal/20 shrink-0"
+                            style={{ backgroundColor: swatch.hex }}
+                            aria-hidden="true"
+                          />
+                          <span>{swatch.name}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
 
