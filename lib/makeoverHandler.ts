@@ -74,6 +74,7 @@ interface ParsedRoomView {
 
 const MAX_ROOM_VIEWS = 4;
 
+const DEFAULT_OPENROUTER_TEXT_MODEL = 'google/gemini-helium';
 const DEFAULT_OPENROUTER_IMAGE_MODEL = 'google/gemini-3.1-flash-image';
 const FALLBACK_DISTINCT_PAINT: PaintColorChoice = { name: 'Sage olive', hex: '#7D9075' };
 
@@ -353,6 +354,36 @@ function validateRequest(
   };
 }
 
+function buildSharedLayoutPlanPrompt(args: {
+  room: MakeoverRequestPayload['room'];
+  views: ParsedRoomView[];
+  itemsSummaryText: string;
+  appliedPaint: PaintColorChoice | null;
+  editNote?: string;
+}): string {
+  const { room, views, itemsSummaryText, appliedPaint, editNote } = args;
+  const viewNames = views
+    .map((v, i) => `View ${i + 1}${v.label?.trim() ? ` ("${v.label.trim()}")` : ''}`)
+    .join(', ');
+
+  return `You are creating ONE locked, exact floor plan for a ${room.type.toLowerCase()} photographed from multiple angles: ${viewNames}.
+Selected items to place:
+${itemsSummaryText}
+${appliedPaint ? `Wall paint color: ${appliedPaint.name} (${appliedPaint.hex}) on all main walls.` : 'Wall paint: keep existing wall color unchanged.'}
+${Array.isArray(room.obstacles) && room.obstacles.length > 0 ? `Keep unobstructed: ${room.obstacles.join(', ')}.` : 'Keep doors, windows, closets, and walkways unobstructed.'}
+${editNote ? `Renter requested change: ${editNote}` : ''}
+
+Write a SHORT, STRICT plain-text floor plan (no JSON, no markdown headings, max ~180 words) using these exact sections:
+WALL MAP: Briefly identify how the walls relate across ${viewNames} using visible doors, windows, corners, and outlets.
+FIXED FURNITURE POSITIONS: Assign EACH selected item to ONE specific wall or exact floor spot ONCE (never twice), and give each major item a fixed color/material (e.g. warm oatmeal linen sofa, walnut coffee table, cream wool rug).
+${views
+  .map(
+    (v, i) =>
+      `VIEW ${i + 1}${v.label?.trim() ? ` (${v.label.trim()})` : ''}: List (a) which assigned items ARE visible here and from which side (front / back / left end / right end), and (b) which assigned items are strictly OFF-CAMERA behind the photographer and MUST NOT appear.`
+  )
+  .join('\n')}`;
+}
+
 function buildImageEditPrompt(args: {
   room: MakeoverRequestPayload['room'];
   itemsSummaryText: string;
@@ -363,6 +394,7 @@ function buildImageEditPrompt(args: {
   viewLabel?: string;
   hasReferenceView?: boolean;
   referenceViewLabel?: string;
+  sharedLayoutPlan?: string;
 }): string {
   const {
     room,
@@ -374,6 +406,7 @@ function buildImageEditPrompt(args: {
     viewLabel,
     hasReferenceView = false,
     referenceViewLabel,
+    sharedLayoutPlan,
   } = args;
 
   const paintInstruction = appliedPaint
@@ -395,30 +428,35 @@ function buildImageEditPrompt(args: {
   const labelSnippet = viewLabel?.trim() ? ` ("${viewLabel.trim()}")` : '';
   const refLabelSnippet = referenceViewLabel?.trim() ? ` ("${referenceViewLabel.trim()}")` : '';
 
+  const lockedPlanBlock = sharedLayoutPlan?.trim()
+    ? `LOCKED FLOOR PLAN FOR ALL VIEWS (STRICTLY FOLLOW — DO NOT MOVE ITEMS BETWEEN WALLS):\n${sharedLayoutPlan.trim()}`
+    : '';
+
   const angleNote = hasReferenceView
-    ? `CAMERA VIEW & SPATIAL CONSISTENCY (CRITICAL — NO DUPLICATING FURNITURE):
+    ? `CAMERA VIEW & SPATIAL CONSISTENCY (CRITICAL — EXACT SAME LAYOUT):
 This is View ${viewIndex + 1} of ${totalViews}${labelSnippet} of the exact same room. IMAGE 2 is the finished makeover of View 1${refLabelSnippet}.
-- Keep every piece of furniture anchored to its real wall — DO NOT duplicate or copy a sofa, bed, table, console, or artwork from View 1's wall onto IMAGE 1's wall!
-- First compare IMAGE 1's doors, windows, baseboards, and walls against IMAGE 2 to understand how the camera moved:
-  • If IMAGE 1 shows the SAME wall or an overlapping corner from a different angle, show the EXACT SAME furniture pieces from IMAGE 2 (matching color, fabric, wood tone, cushions, artwork, and rug pattern) seen from IMAGE 1's new angle.
-  • If IMAGE 1 shows the OPPOSITE or a completely different wall (so View 1's wall furniture is behind the camera), DO NOT put View 1's sofa/bed/wall pieces against this wall. Show only the items from the list that naturally belong on IMAGE 1's wall, plus the backs, sides, or edges of central floor pieces (rug, coffee table, dining table) ONLY if they would genuinely appear from IMAGE 1's angle.
-- Match IMAGE 2's exact wall paint color, wood tones, hardware, and overall warm style so every photo feels like the exact same furnished apartment.`
+- Follow ONLY the "VIEW ${viewIndex + 1}" line in the LOCKED FLOOR PLAN above. Every piece belongs on ONE wall/spot only — DO NOT move or duplicate a sofa, bed, table, console, or artwork onto a different wall!
+- Match IMAGE 2's exact furniture colors, fabrics, wood tones, cushions, artwork frames, rug pattern, and matte wall paint color so every view shows the exact same layout from a different camera angle.
+- Items listed as OFF-CAMERA for View ${viewIndex + 1} MUST NOT appear against this wall.`
     : totalViews > 1
-    ? `CAMERA VIEW: This is View 1 of ${totalViews}${labelSnippet} — the anchor view for the rest of the room. Place the main anchor furniture (like sofa, bed, or dining table) clearly against the best main wall(s) visible in IMAGE 1, leaving any items meant for other walls naturally off-camera if they don't fit comfortably here.`
+    ? `CAMERA VIEW: This is View 1 of ${totalViews}${labelSnippet} — the anchor view for the rest of the room. Strictly follow the "VIEW 1" visibility line in the LOCKED FLOOR PLAN above so items assigned to other walls stay naturally off-camera.`
     : labelSnippet
     ? `CAMERA VIEW: This photo shows the${labelSnippet} wall of the room.`
     : '';
 
   const selectedItemsHeader = hasReferenceView
-    ? `ROOM'S FULL SELECTED ITEM LIST (place ONLY the items that belong in IMAGE 1's camera view — do NOT cram items already placed on View 1's off-camera wall into this wall):`
+    ? `FULL SELECTED ITEM LIST (reference only — render ONLY the items assigned to View ${viewIndex + 1} in the locked floor plan):`
+    : totalViews > 1 && lockedPlanBlock
+    ? `FULL SELECTED ITEM LIST (follow exact wall assignments in the locked floor plan):`
     : `SELECTED ITEMS TO INCLUDE (arrange naturally for this room):`;
 
   const stagingGuidance = hasReferenceView
-    ? `STAGING GUIDANCE: Keep IMAGE 1's perspective truthful to the real room layout established in IMAGE 2. If IMAGE 1 contains existing clutter, boxes, or conflicting furniture where pieces belong, cleanly remove or replace it so the finished layout matches IMAGE 2 seamlessly.`
-    : `STAGING GUIDANCE: Arrange every selected item naturally at realistic scale in a warm, calm, cohesive renter-friendly style suited to the room. Place rugs under main seating or dining tables and hang selected artwork at eye level or 6–8 in above furniture. If IMAGE 1 contains existing clutter, boxes, or conflicting furniture where the selected pieces should sit, cleanly remove or replace it so the selected layout reads clearly.`;
+    ? `STAGING GUIDANCE: Keep IMAGE 1's perspective truthful to the real room layout established in IMAGE 2 and the locked floor plan. If IMAGE 1 contains existing clutter, boxes, or conflicting furniture where pieces belong, cleanly remove or replace it so the finished layout matches seamlessly.`
+    : `STAGING GUIDANCE: Arrange every item naturally at realistic scale in a warm, calm, cohesive renter-friendly style suited to the room. Place rugs under main seating or dining tables and hang selected artwork at eye level or 6–8 in above furniture. If IMAGE 1 contains existing clutter, boxes, or conflicting furniture where the selected pieces should sit, cleanly remove or replace it so the selected layout reads clearly.`;
 
   return [
     `TASK: Create a realistic edited photograph of IMAGE 1 (the renter's real ${room.type.toLowerCase()} photo) inside the finished room makeover.`,
+    lockedPlanBlock,
     angleNote,
     `ARCHITECTURE LOCK: Keep the exact same room layout, camera angle, ceiling, flooring, doors, windows, radiators/vents, and daylight direction from IMAGE 1. Do not widen the room or turn it into a different house.`,
     paintInstruction,
@@ -469,6 +507,70 @@ async function runWithOpenRouter(args: {
   const startedAt = Date.now();
   const hasMultipleViews = args.views.length > 1;
   const primaryView = args.views[0];
+  const textModel = process.env.OPENROUTER_TEXT_MODEL?.trim() || DEFAULT_OPENROUTER_TEXT_MODEL;
+
+  // Stage 0 (multi-view only): Plain-text shared wall-by-wall floor plan (never JSON!)
+  let sharedLayoutPlan = '';
+  if (hasMultipleViews) {
+    const planController = new AbortController();
+    const planTimeoutId = setTimeout(() => planController.abort(), 11_000);
+    try {
+      const planParts: Array<
+        | { type: 'text'; text: string }
+        | { type: 'image_url'; image_url: { url: string } }
+      > = [];
+      for (let i = 0; i < args.views.length; i++) {
+        const v = args.views[i];
+        planParts.push({
+          type: 'text',
+          text: `View ${i + 1}${v.label?.trim() ? ` (${v.label.trim()})` : ''}:`,
+        });
+        planParts.push({ type: 'image_url', image_url: { url: v.fullUrl } });
+      }
+      planParts.push({
+        type: 'text',
+        text: buildSharedLayoutPlanPrompt({
+          room: args.room,
+          views: args.views,
+          itemsSummaryText: args.itemsSummaryText,
+          appliedPaint: args.appliedPaint,
+          editNote: args.editNote,
+        }),
+      });
+
+      const planResp = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+        method: 'POST',
+        headers,
+        signal: planController.signal,
+        body: JSON.stringify({
+          model: textModel,
+          messages: [
+            {
+              role: 'system',
+              content:
+                'You are an interior space planner. Respond strictly in concise plain text — never JSON, never markdown.',
+            },
+            { role: 'user', content: planParts },
+          ],
+          max_tokens: 380,
+        }),
+      });
+      if (planResp.ok) {
+        const planJson = (await planResp.json().catch(() => ({}))) as {
+          choices?: Array<{ message?: { content?: string } }>;
+        };
+        sharedLayoutPlan = planJson.choices?.[0]?.message?.content?.trim() || '';
+        console.log('OpenRouter shared plain-text floor plan ready:', {
+          length: sharedLayoutPlan.length,
+          viewCount: args.views.length,
+        });
+      }
+    } catch (planErr) {
+      console.warn('Shared floor plan step skipped, continuing with anchor image:', planErr);
+    } finally {
+      clearTimeout(planTimeoutId);
+    }
+  }
 
   const generateSingleView = async (
     view: ParsedRoomView,
@@ -485,6 +587,7 @@ async function runWithOpenRouter(args: {
       viewLabel: view.label,
       hasReferenceView: Boolean(referenceAfterUrl),
       referenceViewLabel: primaryView.label,
+      sharedLayoutPlan,
     });
 
     console.log('OpenRouter makeover anchored image edit:', {
@@ -492,6 +595,7 @@ async function runWithOpenRouter(args: {
       view: viewIndex + 1,
       totalViews: args.views.length,
       usedAnchorReference: Boolean(referenceAfterUrl),
+      hasSharedPlan: Boolean(sharedLayoutPlan),
       allowPaint: args.room.allowPaint,
       appliedPaint: args.appliedPaint,
     });
@@ -617,6 +721,48 @@ async function runWithGemini(args: {
   const ai = getAiClient();
   const primaryView = args.views[0];
 
+  // Stage 0 (multi-view only): Plain-text shared wall-by-wall floor plan (never JSON!)
+  let sharedLayoutPlan = '';
+  if (args.views.length > 1) {
+    try {
+      const planParts: Array<
+        | { type: 'text'; text: string }
+        | { type: 'image'; mime_type: string; data: string }
+      > = [];
+      for (let i = 0; i < args.views.length; i++) {
+        const v = args.views[i];
+        planParts.push({
+          type: 'text',
+          text: `View ${i + 1}${v.label?.trim() ? ` (${v.label.trim()})` : ''}:`,
+        });
+        planParts.push({ type: 'image', mime_type: v.mimeType, data: v.data });
+      }
+      planParts.push({
+        type: 'text',
+        text: buildSharedLayoutPlanPrompt({
+          room: args.room,
+          views: args.views,
+          itemsSummaryText: args.itemsSummaryText,
+          appliedPaint: args.appliedPaint,
+          editNote: args.editNote,
+        }),
+      });
+      const planInteraction = await ai.interactions.create({
+        model: 'gemini-helium',
+        input: planParts,
+        system_instruction:
+          'You are an interior space planner. Respond strictly in concise plain text — never JSON, never markdown.',
+        generation_config: {
+          thinking_level: 'low',
+        },
+        store: false,
+      });
+      sharedLayoutPlan = (planInteraction.output_text || '').trim();
+    } catch (planErr) {
+      console.warn('Gemini shared floor plan step skipped, continuing with anchor image:', planErr);
+    }
+  }
+
   const generateSingleGeminiView = async (
     view: ParsedRoomView,
     viewIndex: number,
@@ -633,6 +779,7 @@ async function runWithGemini(args: {
       viewLabel: view.label,
       hasReferenceView: Boolean(parsedRef),
       referenceViewLabel: primaryView.label,
+      sharedLayoutPlan,
     });
 
     const inputParts: Array<
