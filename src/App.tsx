@@ -127,10 +127,16 @@ export default function App() {
             )
           : [{ photoId: roomToUse.photos[0]?.id || 'photo_1', afterImageUrl: data.afterImageUrl }];
 
+      const maxCachedDim = rawViews.length > 2 ? 960 : 1080;
+      const cachedQuality = rawViews.length > 2 ? 0.72 : 0.78;
       const cachedViews = await Promise.all(
         rawViews.map(async (view) => {
           try {
-            const compressed = await compressDataUrl(view.afterImageUrl, 1080, 0.78);
+            const compressed = await compressDataUrl(
+              view.afterImageUrl,
+              maxCachedDim,
+              cachedQuality
+            );
             return { photoId: view.photoId, afterImageUrl: compressed.dataUrl };
           } catch {
             return view;

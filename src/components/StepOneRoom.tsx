@@ -10,6 +10,14 @@ interface StepOneRoomProps {
   onNext: () => void;
 }
 
+const MAX_ROOM_PHOTOS = 4;
+const WALL_LABEL_PLACEHOLDERS = [
+  'e.g. Entry door side',
+  'e.g. Window side',
+  'e.g. Left wall',
+  'e.g. Right wall',
+];
+
 export function StepOneRoom({ room, onChange, onNext }: StepOneRoomProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isDragging, setIsDragging] = useState(false);
@@ -24,9 +32,9 @@ export function StepOneRoom({ room, onChange, onNext }: StepOneRoomProps) {
     setUploadError(null);
     setValidationError(null);
 
-    const remainingSlots = 2 - room.photos.length;
+    const remainingSlots = MAX_ROOM_PHOTOS - room.photos.length;
     if (remainingSlots <= 0) {
-      setUploadError('You can add up to 2 photos of this room. Remove one to replace it.');
+      setUploadError(`You can add up to ${MAX_ROOM_PHOTOS} photos (all 4 walls). Remove one to replace it.`);
       return;
     }
 
@@ -40,10 +48,11 @@ export function StepOneRoom({ room, onChange, onNext }: StepOneRoomProps) {
     try {
       const added: RoomPhoto[] = [];
       for (const file of candidates.slice(0, remainingSlots)) {
-        const compressed = await compressImageFile(file, 1200, 0.8);
+        const compressed = await compressImageFile(file, 1000, 0.76);
         added.push({
           id: createId('room_photo'),
           name: file.name,
+          label: '',
           dataUrl: compressed.dataUrl,
           width: compressed.width,
           height: compressed.height,
@@ -67,6 +76,13 @@ export function StepOneRoom({ room, onChange, onNext }: StepOneRoomProps) {
     onChange({
       ...room,
       photos: room.photos.filter((p) => p.id !== photoId),
+    });
+  };
+
+  const updatePhotoLabel = (photoId: string, label: string) => {
+    onChange({
+      ...room,
+      photos: room.photos.map((p) => (p.id === photoId ? { ...p, label } : p)),
     });
   };
 
@@ -122,11 +138,11 @@ export function StepOneRoom({ room, onChange, onNext }: StepOneRoomProps) {
                 Room photos
               </h2>
               <span className="text-[13px] text-charcoal-muted tabular-nums">
-                {room.photos.length} / 2 added
+                {room.photos.length} / {MAX_ROOM_PHOTOS} added
               </span>
             </div>
 
-            {room.photos.length < 2 && (
+            {room.photos.length < MAX_ROOM_PHOTOS && (
               <div
                 onDragOver={(e) => {
                   e.preventDefault();
@@ -173,11 +189,11 @@ export function StepOneRoom({ room, onChange, onNext }: StepOneRoomProps) {
                   {isProcessing
                     ? 'Preparing your photo…'
                     : room.photos.length === 0
-                    ? 'Drag & drop 1–2 room photos here'
-                    : 'Add a second angle (optional)'}
+                    ? 'Drag & drop up to 4 room photos here'
+                    : `Add another wall view (${MAX_ROOM_PHOTOS - room.photos.length} left)`}
                 </p>
                 <p className="text-[14px] text-charcoal-muted mt-1.5">
-                  or click to browse JPG, PNG, or WebP files
+                  Include opposite sides (like entry door, window, left &amp; right walls)
                 </p>
               </div>
             )}
@@ -197,23 +213,34 @@ export function StepOneRoom({ room, onChange, onNext }: StepOneRoomProps) {
                   >
                     <img
                       src={photo.dataUrl}
-                      alt={index === 0 ? 'Primary room photo' : 'Second room angle'}
+                      alt={photo.label?.trim() || `Room view ${index + 1}`}
                       referrerPolicy="no-referrer"
                       className="w-full aspect-[4/3] object-cover"
                     />
-                    <div className="px-3 py-2.5 bg-ivory flex items-center justify-between gap-2">
-                      <span className="text-[13px] font-medium text-charcoal truncate">
-                        {index === 0 ? 'Main photo' : 'Second angle'}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => removePhoto(photo.id)}
-                        className="inline-flex items-center gap-1 text-[12px] text-charcoal-muted hover:text-terracotta-deep transition-colors cursor-pointer shrink-0"
-                        aria-label={`Remove ${index === 0 ? 'main photo' : 'second angle'}`}
-                      >
-                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>Remove</span>
-                      </button>
+                    <div className="p-2.5 bg-ivory space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[12px] font-semibold text-charcoal">
+                          View {index + 1}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => removePhoto(photo.id)}
+                          className="inline-flex items-center gap-1 text-[12px] text-charcoal-muted hover:text-terracotta-deep transition-colors cursor-pointer shrink-0"
+                          aria-label={`Remove view ${index + 1}`}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Remove</span>
+                        </button>
+                      </div>
+                      <input
+                        type="text"
+                        maxLength={40}
+                        value={photo.label ?? ''}
+                        onChange={(e) => updatePhotoLabel(photo.id, e.target.value)}
+                        placeholder={WALL_LABEL_PLACEHOLDERS[index] || 'e.g. Wall name (optional)'}
+                        aria-label={`Label for view ${index + 1}`}
+                        className="w-full h-9 px-2.5 rounded-[8px] border border-sand-border bg-linen/70 text-[12px] text-charcoal focus:border-sage focus:bg-ivory transition-colors"
+                      />
                     </div>
                   </div>
                 ))}
@@ -221,7 +248,7 @@ export function StepOneRoom({ room, onChange, onNext }: StepOneRoomProps) {
             )}
           </div>
           <p className="text-[13px] leading-relaxed text-charcoal-muted px-1">
-            Tip: Stand back as far as you can and try to capture the floor, at least one main wall, and any nearby doorway or window.
+            Tip: Upload up to 4 walls (for example: entry door side, window side, left wall, and right wall) and we’ll generate a makeover preview for every side you add.
           </p>
         </div>
 

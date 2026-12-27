@@ -14,6 +14,7 @@ export type SupportedAspectRatio =
 export interface RoomPhotoPayload {
   id: string;
   name: string;
+  label?: string;
   dataUrl: string;
   width?: number;
   height?: number;
@@ -57,37 +58,22 @@ export interface MakeoverRequestPayload {
   editNote?: string;
 }
 
-export interface MakeoverPlan {
-  placementTips?: string[];
-  paintSuggestion?: {
-    hasSuggestion?: boolean;
-    summary?: string;
-    shades?: Array<{ name: string; hex: string; reason: string }>;
-  };
-  artGuide?: Array<{
-    itemLabel: string;
-    wallZone: string;
-    hangingHeightInches: string;
-    spacingInches: string;
-    groupingTip: string;
-    mountingMethod: string;
-    damageFreeNote: string;
-  }>;
-  clearanceFlags?: Array<{
-    itemLabel: string;
-    issueType: string;
-    explanation: string;
-    suggestion: string;
-  }>;
-  layoutImagePrompt?: string;
-}
-
 export interface MakeoverHandlerResult {
   status: number;
   body: Record<string, unknown>;
 }
 
-const DEFAULT_OPENROUTER_TEXT_MODEL = 'google/gemini-helium';
+interface ParsedRoomView {
+  photoId: string;
+  label?: string;
+  mimeType: string;
+  data: string;
+  fullUrl: string;
+  aspectRatio: SupportedAspectRatio;
+}
+
+const MAX_ROOM_VIEWS = 4;
+
 const DEFAULT_OPENROUTER_IMAGE_MODEL = 'google/gemini-3.1-flash-image';
 const FALLBACK_DISTINCT_PAINT: PaintColorChoice = { name: 'Sage olive', hex: '#7D9075' };
 
@@ -181,21 +167,6 @@ function pickClosestAspectRatio(width?: number, height?: number): SupportedAspec
   return best.label;
 }
 
-function parseJsonLeniently(raw: string): MakeoverPlan {
-  const trimmed = raw.trim();
-  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
-  const candidate = fenced ? fenced[1].trim() : trimmed;
-  try {
-    return JSON.parse(candidate) as MakeoverPlan;
-  } catch {
-    const objMatch = candidate.match(/(\{[\s\S]*\})/);
-    if (objMatch) {
-      return JSON.parse(objMatch[1]) as MakeoverPlan;
-    }
-    throw new Error('Could not parse the layout plan JSON returned by the model.');
-  }
-}
-
 function mapApiError(err: unknown, provider: 'openrouter' | 'gemini'): { status: number; message: string } {
   const rawMessage = err instanceof Error ? err.message : String(err);
   if (rawMessage === 'MISSING_API_KEY') {
@@ -258,29 +229,6 @@ function mapApiError(err: unknown, provider: 'openrouter' | 'gemini'): { status:
         ? `Something interrupted the room preview (${safeDetail}). Your room photo and selected items are saved safely — please try again.`
         : 'Something interrupted the room preview before it finished. Your room photo and selected items are saved safely — please try again.',
   };
-}
-
-function extractTextFromInteraction(interaction: {
-  output_text?: string;
-  steps?: Array<{
-    type?: string;
-    content?: Array<{ type?: string; text?: string }>;
-  }>;
-}): string {
-  if (interaction.output_text && interaction.output_text.trim()) {
-    return interaction.output_text.trim();
-  }
-  let combined = '';
-  for (const step of interaction.steps ?? []) {
-    if (step.type === 'model_output') {
-      for (const block of step.content ?? []) {
-        if (block.type === 'text' && block.text) {
-          combined += block.text;
-        }
-      }
-    }
-  }
-  return combined.trim();
 }
 
 function extractImageDataUrlFromInteraction(interaction: {
@@ -349,59 +297,6 @@ function extractImageUrlFromOpenRouterMessage(message: unknown): string | null {
   return null;
 }
 
-function buildMathSummary(room: MakeoverRequestPayload['room'], items: ItemPayload[]) {
-  const roomLenIn = toTotalInches(room.lengthFt, room.lengthIn);
-  const roomWidIn = toTotalInches(room.widthFt, room.widthIn);
-  const roomCeilIn = toTotalInches(room.heightFt, room.heightIn ?? 0) || 96;
-  const hasRoomDims = roomLenIn > 0 && roomWidIn > 0;
-  const roomAreaSqFt = hasRoomDims ? (roomLenIn * roomWidIn) / 144 : 0;
-  const longWallIn = Math.max(roomLenIn, roomWidIn);
-  const shortWallIn = Math.min(roomLenIn, roomWidIn);
-
-  let furnitureFootprintSqFt = 0;
-  let sizedFurnitureCount = 0;
-  const mathNotes: string[] = [];
-
-  for (const item of items) {
-    if (item.category === 'furniture') {
-      const wIn = toTotalInches(item.widthFt, item.widthIn);
-      const dIn = toTotalInches(item.depthFt, item.depthIn);
-      if (wIn <= 0 || dIn <= 0) continue;
-      sizedFurnitureCount++;
-      furnitureFootprintSqFt += (wIn * dIn) / 144;
-      if (!hasRoomDims) continue;
-      if (wIn > longWallIn) {
-        mathNotes.push(
-          `${item.label} width (${formatFtIn(item.widthFt, item.widthIn)}) is wider than the longest wall (${formatFtIn(Math.floor(longWallIn / 12), longWallIn % 12)}).`
-        );
-      } else if (wIn > shortWallIn) {
-        mathNotes.push(
-          `${item.label} width (${formatFtIn(item.widthFt, item.widthIn)}) only fits along the longer wall (${formatFtIn(Math.floor(longWallIn / 12), longWallIn % 12)}), not the shorter wall (${formatFtIn(Math.floor(shortWallIn / 12), shortWallIn % 12)}).`
-        );
-      }
-      if (dIn + 30 > shortWallIn) {
-        mathNotes.push(
-          `${item.label} depth (${formatFtIn(item.depthFt, item.depthIn)}) leaves less than 30 in of walkway if placed opposite another piece across the ${formatFtIn(Math.floor(shortWallIn / 12), shortWallIn % 12)} span.`
-        );
-      }
-    }
-  }
-
-  const coveragePct = roomAreaSqFt > 0 ? Math.round((furnitureFootprintSqFt / roomAreaSqFt) * 100) : 0;
-
-  return {
-    hasRoomDims,
-    sizedFurnitureCount,
-    roomLenIn,
-    roomWidIn,
-    roomCeilIn,
-    roomAreaSqFt: Math.round(roomAreaSqFt),
-    furnitureFootprintSqFt: Math.round(furnitureFootprintSqFt),
-    coveragePct,
-    mathNotes,
-  };
-}
-
 function validateRequest(
   body: unknown
 ): { ok: true; data: MakeoverRequestPayload } | { ok: false; error: string } {
@@ -458,75 +353,27 @@ function validateRequest(
   };
 }
 
-function resolveAppliedPaint(
-  room: MakeoverRequestPayload['room'],
-  parsedPlan: MakeoverPlan
-): PaintColorChoice | null {
-  if (!room.allowPaint) return null;
-  if (room.paintColor) return room.paintColor;
-  const firstShade = parsedPlan.paintSuggestion?.shades?.[0];
-  if (firstShade?.name && firstShade?.hex && /^#[0-9a-fA-F]{6}$/.test(firstShade.hex.trim())) {
-    return { name: firstShade.name.trim(), hex: firstShade.hex.trim().toUpperCase() };
-  }
-  return FALLBACK_DISTINCT_PAINT;
-}
-
-function buildPlanInstructions(args: {
-  room: MakeoverRequestPayload['room'];
-  itemsSummaryText: string;
-  roomDimensionsText: string;
-  artworkCount: number;
-  editNote?: string;
-}): string {
-  const { room, itemsSummaryText, roomDimensionsText, artworkCount, editNote } = args;
-
-  const paintJsonInstruction = !room.allowPaint
-    ? '{ "hasSuggestion": false, "summary": "", "shades": [] }. Do not suggest painting the walls.'
-    : room.paintColor
-    ? `object locked to the renter's chosen wall color: { "hasSuggestion": true, "summary": "1 very short sentence on how ${room.paintColor.name} (${room.paintColor.hex}) works with the room's light and items.", "shades": [{ "name": "${room.paintColor.name}", "hex": "${room.paintColor.hex}", "reason": "Selected wall color" }] }.`
-    : 'object with { "hasSuggestion": true, "summary": "1 very short sentence explaining the wall color change.", "shades": [{ "name": "...", "hex": "#RRGGBB", "reason": "short phrase" }] }. Choose ONE clearly noticeable, distinct, non-white warm renter-friendly wall color (for example sage olive, terracotta clay, dusty blue, warm greige, soft ochre, or deep forest) that visibly differs from the room\'s existing wall color. Do NOT pick pure white, cream, off-white, or a shade nearly identical to the current walls.';
-
-  const editNoteBlock = editNote
-    ? `\n\nRenter's requested change for this revision: "${editNote}"\nFollow this change closely in placementTips, clearanceFlags (note if it causes any issue), and layoutImagePrompt.`
-    : '';
-
-  return `${roomDimensionsText}\n\nSelected belongings the renter is bringing:\n${itemsSummaryText}${editNoteBlock}\n\nReturn a single valid JSON object with these exact keys:
-1. "placementTips": array of 1 to 2 very short, plain-English bullet sentences (max ~18 words each) explaining the key placement move in this room. Keep it crisp and scannable — no long paragraphs.
-2. "paintSuggestion": ${paintJsonInstruction}
-3. "artGuide": ${
-    artworkCount > 0
-      ? 'array with one concise entry per selected artwork/mirror item, each having { "itemLabel", "wallZone", "hangingHeightInches", "spacingInches", "groupingTip", "mountingMethod", "damageFreeNote" }. Keep every value short (a brief phrase in inches, renter-friendly damage-free mounting).'
-      : 'empty array [] since no artwork or mirrors were selected.'
-  }
-4. "clearanceFlags": array of honest, real fit issues ONLY if something genuinely looks too big or blocks a door/closet/window/radiator/walkway. Keep explanation and suggestion to 1 short sentence each. Return [] if everything fits comfortably.
-5. "layoutImagePrompt": concise, concrete 1-paragraph art-direction prompt describing the exact arrangement of EVERY selected item inside the primary room photo (where each piece sits relative to the left wall, right wall, window, floor, and back wall; rugs under seating; artwork hung on walls). ${
-    room.allowPaint
-      ? room.paintColor
-        ? `Explicitly describe ALL main visible walls freshly painted matte ${room.paintColor.name} (${room.paintColor.hex}), with trim, ceiling, doors, and windows kept unchanged.`
-        : 'Explicitly describe ALL main visible walls freshly painted in your chosen distinct, non-white matte shade from paintSuggestion, with trim, ceiling, doors, and windows kept unchanged.'
-      : 'Explicitly instruct keeping the existing wall color unchanged.'
-  }
-
-Never use the word "AI", never use all-caps shouting, and never push buying new furniture.`;
-}
-
 function buildImageEditPrompt(args: {
   room: MakeoverRequestPayload['room'];
   itemsSummaryText: string;
-  parsedPlan: MakeoverPlan;
   appliedPaint: PaintColorChoice | null;
   editNote?: string;
-  viewIndex?: number;
-  totalViews?: number;
+  viewIndex: number;
+  totalViews: number;
+  viewLabel?: string;
+  hasReferenceView?: boolean;
+  referenceViewLabel?: string;
 }): string {
   const {
     room,
     itemsSummaryText,
-    parsedPlan,
     appliedPaint,
     editNote,
-    viewIndex = 0,
-    totalViews = 1,
+    viewIndex,
+    totalViews,
+    viewLabel,
+    hasReferenceView = false,
+    referenceViewLabel,
   } = args;
 
   const paintInstruction = appliedPaint
@@ -540,47 +387,61 @@ function buildImageEditPrompt(args: {
     ? `ROOM DIMENSIONS: ${formatFtIn(room.lengthFt, room.lengthIn)} × ${formatFtIn(room.widthFt, room.widthIn)}, ceiling ${formatFtIn(room.heightFt, room.heightIn ?? 0)}. Respect realistic real-world scale.`
     : `ROOM SCALE: Exact dimensions were not entered — match realistic real-world proportions directly from IMAGE 1's architecture (door frames, windows, baseboards, and floor planks).`;
 
-  const angleNote =
-    totalViews > 1
-      ? `CAMERA VIEW: This is View ${viewIndex + 1} of ${totalViews} of the exact same room makeover. Keep the furniture styles, materials, colors, rug, artwork, and wall paint color completely consistent with the shared arrangement plan, viewed naturally from IMAGE 1's specific camera angle.`
-      : '';
+  const obstaclesLine =
+    Array.isArray(room.obstacles) && room.obstacles.length > 0
+      ? `CLEARANCES TO RESPECT: Keep ${room.obstacles.join(', ').toLowerCase()} unobstructed.`
+      : 'CLEARANCES TO RESPECT: Keep all visible doorways, closets, windows, radiators, and walkways unobstructed.';
+
+  const labelSnippet = viewLabel?.trim() ? ` ("${viewLabel.trim()}")` : '';
+  const refLabelSnippet = referenceViewLabel?.trim() ? ` ("${referenceViewLabel.trim()}")` : '';
+
+  const angleNote = hasReferenceView
+    ? `CAMERA VIEW & SPATIAL CONSISTENCY (CRITICAL — NO DUPLICATING FURNITURE):
+This is View ${viewIndex + 1} of ${totalViews}${labelSnippet} of the exact same room. IMAGE 2 is the finished makeover of View 1${refLabelSnippet}.
+- Keep every piece of furniture anchored to its real wall — DO NOT duplicate or copy a sofa, bed, table, console, or artwork from View 1's wall onto IMAGE 1's wall!
+- First compare IMAGE 1's doors, windows, baseboards, and walls against IMAGE 2 to understand how the camera moved:
+  • If IMAGE 1 shows the SAME wall or an overlapping corner from a different angle, show the EXACT SAME furniture pieces from IMAGE 2 (matching color, fabric, wood tone, cushions, artwork, and rug pattern) seen from IMAGE 1's new angle.
+  • If IMAGE 1 shows the OPPOSITE or a completely different wall (so View 1's wall furniture is behind the camera), DO NOT put View 1's sofa/bed/wall pieces against this wall. Show only the items from the list that naturally belong on IMAGE 1's wall, plus the backs, sides, or edges of central floor pieces (rug, coffee table, dining table) ONLY if they would genuinely appear from IMAGE 1's angle.
+- Match IMAGE 2's exact wall paint color, wood tones, hardware, and overall warm style so every photo feels like the exact same furnished apartment.`
+    : totalViews > 1
+    ? `CAMERA VIEW: This is View 1 of ${totalViews}${labelSnippet} — the anchor view for the rest of the room. Place the main anchor furniture (like sofa, bed, or dining table) clearly against the best main wall(s) visible in IMAGE 1, leaving any items meant for other walls naturally off-camera if they don't fit comfortably here.`
+    : labelSnippet
+    ? `CAMERA VIEW: This photo shows the${labelSnippet} wall of the room.`
+    : '';
+
+  const selectedItemsHeader = hasReferenceView
+    ? `ROOM'S FULL SELECTED ITEM LIST (place ONLY the items that belong in IMAGE 1's camera view — do NOT cram items already placed on View 1's off-camera wall into this wall):`
+    : `SELECTED ITEMS TO INCLUDE (arrange naturally for this room):`;
+
+  const stagingGuidance = hasReferenceView
+    ? `STAGING GUIDANCE: Keep IMAGE 1's perspective truthful to the real room layout established in IMAGE 2. If IMAGE 1 contains existing clutter, boxes, or conflicting furniture where pieces belong, cleanly remove or replace it so the finished layout matches IMAGE 2 seamlessly.`
+    : `STAGING GUIDANCE: Arrange every selected item naturally at realistic scale in a warm, calm, cohesive renter-friendly style suited to the room. Place rugs under main seating or dining tables and hang selected artwork at eye level or 6–8 in above furniture. If IMAGE 1 contains existing clutter, boxes, or conflicting furniture where the selected pieces should sit, cleanly remove or replace it so the selected layout reads clearly.`;
 
   return [
-    `TASK: Create a realistic edited photograph of IMAGE 1 (the renter's real ${room.type.toLowerCase()} photo) with the selected belongings thoughtfully arranged inside that exact room.`,
+    `TASK: Create a realistic edited photograph of IMAGE 1 (the renter's real ${room.type.toLowerCase()} photo) inside the finished room makeover.`,
     angleNote,
     `ARCHITECTURE LOCK: Keep the exact same room layout, camera angle, ceiling, flooring, doors, windows, radiators/vents, and daylight direction from IMAGE 1. Do not widen the room or turn it into a different house.`,
     paintInstruction,
     roomDimsLine,
-    `SELECTED ITEMS TO INCLUDE (MUST BE CLEARLY VISIBLE):\n${itemsSummaryText}`,
-    `STAGING GUIDANCE: Arrange every selected item naturally at realistic scale in warm, cohesive renter-friendly style suited to the room. If IMAGE 1 contains existing clutter, boxes, or conflicting furniture where the selected pieces should sit, cleanly remove or replace it so the selected layout reads clearly.`,
+    obstaclesLine,
+    `${selectedItemsHeader}\n${itemsSummaryText}`,
+    stagingGuidance,
     editNote ? `REQUESTED REVISION FROM RENTER (MUST APPLY): ${editNote}` : '',
-    parsedPlan.layoutImagePrompt ? `ARRANGEMENT PLAN: ${parsedPlan.layoutImagePrompt}` : '',
     `REALISM: Grounded contact shadows beneath every leg, chair, table, sofa, rug edge, and frame; believable reflections and natural lighting matching IMAGE 1's white balance. No text, labels, collages, split-screens, or watermarks.`,
   ]
     .filter(Boolean)
     .join('\n\n');
 }
 
-interface ParsedRoomView {
-  photoId: string;
-  mimeType: string;
-  data: string;
-  fullUrl: string;
-  aspectRatio: SupportedAspectRatio;
-}
-
 async function runWithOpenRouter(args: {
   room: MakeoverRequestPayload['room'];
   views: ParsedRoomView[];
   itemsSummaryText: string;
-  roomDimensionsText: string;
-  artworkCount: number;
+  appliedPaint: PaintColorChoice | null;
   editNote?: string;
 }): Promise<{
-  parsedPlan: MakeoverPlan;
   afterImageUrl: string;
   afterViews: Array<{ photoId: string; afterImageUrl: string }>;
-  appliedPaint: PaintColorChoice | null;
 }> {
   const rawKey = process.env.OPENROUTER_API_KEY || '';
   const apiKey = rawKey
@@ -595,7 +456,6 @@ async function runWithOpenRouter(args: {
   }
 
   const keyDiag = `len=${apiKey.length}, startsWithSkOr=${apiKey.startsWith('sk-or-')}, startsWithSkOrV1=${apiKey.startsWith('sk-or-v1-')}, hasWhitespace=${/\s/.test(apiKey)}`;
-  const textModel = process.env.OPENROUTER_TEXT_MODEL?.trim() || DEFAULT_OPENROUTER_TEXT_MODEL;
   const imageModel = process.env.OPENROUTER_IMAGE_MODEL?.trim() || DEFAULT_OPENROUTER_IMAGE_MODEL;
   const referer = process.env.APP_URL?.trim() || 'https://sajaa.app';
 
@@ -606,100 +466,64 @@ async function runWithOpenRouter(args: {
     'X-Title': 'sajaa.',
   };
 
-  const primaryPhoto = args.views[0];
-  const secondaryPhoto = args.views[1] ?? null;
+  const startedAt = Date.now();
+  const hasMultipleViews = args.views.length > 1;
+  const primaryView = args.views[0];
 
-  // Step 1: Structured room plan via OpenRouter
-  const planContent: Array<
-    | { type: 'text'; text: string }
-    | { type: 'image_url'; image_url: { url: string } }
-  > = [
-    {
-      type: 'text',
-      text: 'You are helping a renter settle into their new apartment using the furniture and belongings they selected. Write like a warm, observant, calm friend who has good spatial instincts and never tells them to buy new furniture.\n\nRoom photo 1 (first camera angle to edit):',
-    },
-    { type: 'image_url', image_url: { url: primaryPhoto.fullUrl } },
-  ];
-
-  if (secondaryPhoto) {
-    planContent.push({
-      type: 'text',
-      text: 'Room photo 2 (second camera angle of the exact same room — we will also edit this view so both angles match):',
-    });
-    planContent.push({ type: 'image_url', image_url: { url: secondaryPhoto.fullUrl } });
-  }
-
-  planContent.push({
-    type: 'text',
-    text: buildPlanInstructions({
-      room: args.room,
-      itemsSummaryText: args.itemsSummaryText,
-      roomDimensionsText: args.roomDimensionsText,
-      artworkCount: args.artworkCount,
-      editNote: args.editNote,
-    }),
-  });
-
-  const planResponse = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
-      model: textModel,
-      messages: [
-        {
-          role: 'system',
-          content:
-            'You are a warm, practical home-arranging friend helping renters arrange what they selected. Respond strictly with valid JSON in natural sentence case using feet and inches only.',
-        },
-        {
-          role: 'user',
-          content: planContent,
-        },
-      ],
-      response_format: { type: 'json_object' },
-    }),
-  });
-
-  const planJson = (await planResponse.json().catch(() => ({}))) as {
-    error?: { message?: string; code?: number };
-    choices?: Array<{ message?: { content?: string } }>;
-  };
-
-  if (!planResponse.ok) {
-    const errMsg = planJson.error?.message || `OpenRouter plan request failed (${planResponse.status})`;
-    console.error('OpenRouter plan step failed:', { status: planResponse.status, model: textModel, keyDiag, errMsg });
-    throw new Error(`${planResponse.status} ${errMsg} [${keyDiag}, model=${textModel}]`);
-  }
-
-  const rawPlanText = planJson.choices?.[0]?.message?.content;
-  if (!rawPlanText) {
-    throw new Error('OpenRouter returned an empty layout plan.');
-  }
-  const parsedPlan = parseJsonLeniently(rawPlanText);
-  const appliedPaint = resolveAppliedPaint(args.room, parsedPlan);
-
-  // Step 2: Generate makeover edits for all uploaded views in parallel
-  const generateSingleView = async (view: ParsedRoomView, viewIndex: number) => {
+  const generateSingleView = async (
+    view: ParsedRoomView,
+    viewIndex: number,
+    referenceAfterUrl?: string
+  ) => {
     const imagePrompt = buildImageEditPrompt({
       room: args.room,
       itemsSummaryText: args.itemsSummaryText,
-      parsedPlan,
-      appliedPaint,
+      appliedPaint: args.appliedPaint,
       editNote: args.editNote,
       viewIndex,
       totalViews: args.views.length,
+      viewLabel: view.label,
+      hasReferenceView: Boolean(referenceAfterUrl),
+      referenceViewLabel: primaryView.label,
     });
 
-    console.log('OpenRouter makeover single-pass image edit:', {
+    console.log('OpenRouter makeover anchored image edit:', {
       imageModel,
       view: viewIndex + 1,
       totalViews: args.views.length,
+      usedAnchorReference: Boolean(referenceAfterUrl),
       allowPaint: args.room.allowPaint,
-      appliedPaint,
+      appliedPaint: args.appliedPaint,
     });
 
+    const contentParts: Array<
+      | { type: 'text'; text: string }
+      | { type: 'image_url'; image_url: { url: string } }
+    > = [
+      {
+        type: 'text',
+        text: `IMAGE 1 — BASE ROOM PHOTO TO EDIT (View ${viewIndex + 1} of ${args.views.length}${
+          view.label?.trim() ? ` — ${view.label.trim()}` : ''
+        }):`,
+      },
+      { type: 'image_url', image_url: { url: view.fullUrl } },
+    ];
+
+    if (referenceAfterUrl) {
+      contentParts.push({
+        type: 'text',
+        text: `IMAGE 2 — FINISHED MAKEOVER OF VIEW 1${
+          primaryView.label?.trim() ? ` (${primaryView.label.trim()})` : ''
+        } (spatial & style anchor — do NOT duplicate furniture from View 1's wall onto IMAGE 1's wall; show only what naturally belongs or is visible from IMAGE 1's angle):`,
+      });
+      contentParts.push({ type: 'image_url', image_url: { url: referenceAfterUrl } });
+    }
+
+    contentParts.push({ type: 'text', text: imagePrompt });
+
+    const timeoutMs = hasMultipleViews ? 28_000 : 45_000;
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 45_000);
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
       const imageResponse = await fetch('https://openrouter.ai/api/v1/chat/completions', {
@@ -708,19 +532,7 @@ async function runWithOpenRouter(args: {
         signal: controller.signal,
         body: JSON.stringify({
           model: imageModel,
-          messages: [
-            {
-              role: 'user',
-              content: [
-                {
-                  type: 'text',
-                  text: `IMAGE 1 — BASE ROOM PHOTO (View ${viewIndex + 1} of ${args.views.length} — edit this exact angle with the selected items and wall paint instruction below):`,
-                },
-                { type: 'image_url', image_url: { url: view.fullUrl } },
-                { type: 'text', text: imagePrompt },
-              ],
-            },
-          ],
+          messages: [{ role: 'user', content: contentParts }],
           modalities: ['image', 'text'],
           image_config: {
             aspect_ratio: view.aspectRatio,
@@ -757,30 +569,38 @@ async function runWithOpenRouter(args: {
     }
   };
 
-  const viewResults = await Promise.allSettled(
-    args.views.map((view, idx) => generateSingleView(view, idx))
-  );
+  // Stage 1: Generate View 1 first to establish exact furniture style, color, and wall placement
+  const primaryResult = await generateSingleView(primaryView, 0);
+  const afterViews: Array<{ photoId: string; afterImageUrl: string }> = [primaryResult];
 
-  const primaryResult = viewResults[0];
-  if (primaryResult.status === 'rejected') {
-    throw primaryResult.reason;
-  }
-
-  const afterViews: Array<{ photoId: string; afterImageUrl: string }> = [primaryResult.value];
-  for (let i = 1; i < viewResults.length; i++) {
-    const res = viewResults[i];
-    if (res.status === 'fulfilled') {
-      afterViews.push(res.value);
+  // Stage 2: Generate Views 2–4 in parallel using View 1's finished makeover as IMAGE 2 anchor
+  if (args.views.length > 1) {
+    const elapsedMs = Date.now() - startedAt;
+    if (elapsedMs < 36_000) {
+      const secondaryResults = await Promise.allSettled(
+        args.views
+          .slice(1)
+          .map((view, idx) => generateSingleView(view, idx + 1, primaryResult.afterImageUrl))
+      );
+      for (let i = 0; i < secondaryResults.length; i++) {
+        const res = secondaryResults[i];
+        if (res.status === 'fulfilled') {
+          afterViews.push(res.value);
+        } else {
+          console.warn(
+            `OpenRouter view ${i + 2} generation failed, keeping completed views:`,
+            res.reason
+          );
+        }
+      }
     } else {
-      console.warn(`OpenRouter view ${i + 1} generation failed, keeping primary view:`, res.reason);
+      console.warn('Skipping secondary views to stay within serverless timeout:', { elapsedMs });
     }
   }
 
   return {
-    parsedPlan,
-    afterImageUrl: primaryResult.value.afterImageUrl,
+    afterImageUrl: primaryResult.afterImageUrl,
     afterViews,
-    appliedPaint,
   };
 }
 
@@ -788,181 +608,69 @@ async function runWithGemini(args: {
   room: MakeoverRequestPayload['room'];
   views: ParsedRoomView[];
   itemsSummaryText: string;
-  roomDimensionsText: string;
-  artworkCount: number;
+  appliedPaint: PaintColorChoice | null;
   editNote?: string;
 }): Promise<{
-  parsedPlan: MakeoverPlan;
   afterImageUrl: string;
   afterViews: Array<{ photoId: string; afterImageUrl: string }>;
-  appliedPaint: PaintColorChoice | null;
 }> {
   const ai = getAiClient();
+  const primaryView = args.views[0];
 
-  const primaryPhoto = args.views[0];
-  const secondaryPhoto = args.views[1] ?? null;
-
-  const planInput: Array<
-    | { type: 'text'; text: string }
-    | { type: 'image'; mime_type: string; data: string }
-  > = [
-    {
-      type: 'text',
-      text: 'You are helping a renter settle into their new apartment using the furniture and belongings they selected. Write like a warm, observant, calm friend who has good spatial instincts and never tells them to buy new furniture.\n\nRoom photo 1 (first camera angle to edit):',
-    },
-    { type: 'image', mime_type: primaryPhoto.mimeType, data: primaryPhoto.data },
-  ];
-
-  if (secondaryPhoto) {
-    planInput.push({
-      type: 'text',
-      text: 'Room photo 2 (second camera angle of the exact same room — we will also edit this view so both angles match):',
-    });
-    planInput.push({
-      type: 'image',
-      mime_type: secondaryPhoto.mimeType,
-      data: secondaryPhoto.data,
-    });
-  }
-
-  planInput.push({
-    type: 'text',
-    text: buildPlanInstructions({
-      room: args.room,
-      itemsSummaryText: args.itemsSummaryText,
-      roomDimensionsText: args.roomDimensionsText,
-      artworkCount: args.artworkCount,
-      editNote: args.editNote,
-    }),
-  });
-
-  // Step 1: Gemini Flash structured spatial plan
-  const planInteraction = await ai.interactions.create({
-    model: 'gemini-helium',
-    input: planInput,
-    system_instruction:
-      'You are a warm, practical home-arranging friend helping renters arrange what they selected. Write in natural sentence case, using feet and inches only. Be specific to the real room photo and measurements provided.',
-    generation_config: {
-      thinking_level: 'low',
-    },
-    response_format: {
-      type: 'text',
-      mime_type: 'application/json',
-      schema: {
-        type: 'object',
-        properties: {
-          placementTips: {
-            type: 'array',
-            items: { type: 'string' },
-            description: '1 to 2 very short plain-English placement tips specific to the room photo.',
-          },
-          paintSuggestion: {
-            type: 'object',
-            properties: {
-              hasSuggestion: { type: 'boolean' },
-              summary: { type: 'string' },
-              shades: {
-                type: 'array',
-                items: {
-                  type: 'object',
-                  properties: {
-                    name: { type: 'string' },
-                    hex: { type: 'string' },
-                    reason: { type: 'string' },
-                  },
-                  required: ['name', 'hex', 'reason'],
-                },
-              },
-            },
-            required: ['hasSuggestion', 'summary', 'shades'],
-          },
-          artGuide: {
-            type: 'array',
-            items: {
-              type: 'object',
-              properties: {
-                itemLabel: { type: 'string' },
-                wallZone: { type: 'string' },
-                hangingHeightInches: { type: 'string' },
-                spacingInches: { type: 'string' },
-                groupingTip: { type: 'string' },
-                mountingMethod: { type: 'string' },
-                damageFreeNote: { type: 'string' },
-              },
-              required: [
-                'itemLabel',
-                'wallZone',
-                'hangingHeightInches',
-                'spacingInches',
-                'groupingTip',
-                'mountingMethod',
-                'damageFreeNote',
-              ],
-            },
-          },
-          clearanceFlags: {
-            type: 'array',
-            items: {
-              type: 'object',
-              properties: {
-                itemLabel: { type: 'string' },
-                issueType: { type: 'string' },
-                explanation: { type: 'string' },
-                suggestion: { type: 'string' },
-              },
-              required: ['itemLabel', 'issueType', 'explanation', 'suggestion'],
-            },
-          },
-          layoutImagePrompt: {
-            type: 'string',
-            description: 'Concrete placement directive for editing the primary room photo.',
-          },
-        },
-        required: [
-          'placementTips',
-          'paintSuggestion',
-          'artGuide',
-          'clearanceFlags',
-          'layoutImagePrompt',
-        ],
-      },
-    },
-    store: false,
-  });
-
-  const planRaw = extractTextFromInteraction(planInteraction);
-  if (!planRaw) {
-    throw new Error('Empty placement plan returned.');
-  }
-  const parsedPlan = parseJsonLeniently(planRaw);
-  const appliedPaint = resolveAppliedPaint(args.room, parsedPlan);
-
-  // Step 2: Generate makeover edits for all uploaded views in parallel via Gemini
-  const generateSingleGeminiView = async (view: ParsedRoomView, viewIndex: number) => {
+  const generateSingleGeminiView = async (
+    view: ParsedRoomView,
+    viewIndex: number,
+    referenceAfterUrl?: string
+  ) => {
+    const parsedRef = referenceAfterUrl ? parseDataUrl(referenceAfterUrl) : null;
     const imagePrompt = buildImageEditPrompt({
       room: args.room,
       itemsSummaryText: args.itemsSummaryText,
-      parsedPlan,
-      appliedPaint,
+      appliedPaint: args.appliedPaint,
       editNote: args.editNote,
       viewIndex,
       totalViews: args.views.length,
+      viewLabel: view.label,
+      hasReferenceView: Boolean(parsedRef),
+      referenceViewLabel: primaryView.label,
     });
+
+    const inputParts: Array<
+      | { type: 'text'; text: string }
+      | { type: 'image'; mime_type: string; data: string }
+    > = [
+      {
+        type: 'text',
+        text: `IMAGE 1 — BASE ROOM PHOTO TO EDIT (View ${viewIndex + 1} of ${args.views.length}${
+          view.label?.trim() ? ` — ${view.label.trim()}` : ''
+        }):`,
+      },
+      {
+        type: 'image',
+        mime_type: view.mimeType,
+        data: view.data,
+      },
+    ];
+
+    if (parsedRef) {
+      inputParts.push({
+        type: 'text',
+        text: `IMAGE 2 — FINISHED MAKEOVER OF VIEW 1${
+          primaryView.label?.trim() ? ` (${primaryView.label.trim()})` : ''
+        } (spatial & style anchor — do NOT duplicate furniture from View 1's wall onto IMAGE 1's wall; show only what naturally belongs or is visible from IMAGE 1's angle):`,
+      });
+      inputParts.push({
+        type: 'image',
+        mime_type: parsedRef.mimeType,
+        data: parsedRef.data,
+      });
+    }
+
+    inputParts.push({ type: 'text', text: imagePrompt });
 
     const imageInteraction = await ai.interactions.create({
       model: 'gemini-3.1-flash-lite-image',
-      input: [
-        {
-          type: 'text',
-          text: `IMAGE 1 — BASE ROOM PHOTO (View ${viewIndex + 1} of ${args.views.length} — edit this exact angle with the selected items and wall paint instruction below):`,
-        },
-        {
-          type: 'image',
-          mime_type: view.mimeType,
-          data: view.data,
-        },
-        { type: 'text', text: imagePrompt },
-      ],
+      input: inputParts,
       response_format: {
         type: 'image',
         aspect_ratio: view.aspectRatio,
@@ -978,30 +686,33 @@ async function runWithGemini(args: {
     return { photoId: view.photoId, afterImageUrl: url };
   };
 
-  const viewResults = await Promise.allSettled(
-    args.views.map((view, idx) => generateSingleGeminiView(view, idx))
-  );
+  // Stage 1: Generate View 1 first to anchor furniture style and placement
+  const primaryResult = await generateSingleGeminiView(primaryView, 0);
+  const afterViews: Array<{ photoId: string; afterImageUrl: string }> = [primaryResult];
 
-  const primaryResult = viewResults[0];
-  if (primaryResult.status === 'rejected') {
-    throw primaryResult.reason;
-  }
-
-  const afterViews: Array<{ photoId: string; afterImageUrl: string }> = [primaryResult.value];
-  for (let i = 1; i < viewResults.length; i++) {
-    const res = viewResults[i];
-    if (res.status === 'fulfilled') {
-      afterViews.push(res.value);
-    } else {
-      console.warn(`Gemini view ${i + 1} generation failed, keeping primary view:`, res.reason);
+  // Stage 2: Generate Views 2–4 in parallel anchored to View 1's finished preview
+  if (args.views.length > 1) {
+    const secondaryResults = await Promise.allSettled(
+      args.views
+        .slice(1)
+        .map((view, idx) => generateSingleGeminiView(view, idx + 1, primaryResult.afterImageUrl))
+    );
+    for (let i = 0; i < secondaryResults.length; i++) {
+      const res = secondaryResults[i];
+      if (res.status === 'fulfilled') {
+        afterViews.push(res.value);
+      } else {
+        console.warn(
+          `Gemini view ${i + 2} generation failed, keeping completed views:`,
+          res.reason
+        );
+      }
     }
   }
 
   return {
-    parsedPlan,
-    afterImageUrl: primaryResult.value.afterImageUrl,
+    afterImageUrl: primaryResult.afterImageUrl,
     afterViews,
-    appliedPaint,
   };
 }
 
@@ -1012,37 +723,30 @@ export async function handleMakeoverRequest(rawBody: unknown): Promise<MakeoverH
   }
 
   const { room, items, editNote } = validation.data;
-  const primaryPhoto = parseDataUrl(room.photos[0].dataUrl);
-  if (!primaryPhoto) {
+  const parsedViews: ParsedRoomView[] = [];
+  for (let i = 0; i < Math.min(room.photos.length, MAX_ROOM_VIEWS); i++) {
+    const rawPhoto = room.photos[i];
+    const parsed = parseDataUrl(rawPhoto.dataUrl);
+    if (!parsed) continue;
+    parsedViews.push({
+      photoId: rawPhoto.id || `photo_${i + 1}`,
+      label: typeof rawPhoto.label === 'string' ? rawPhoto.label.trim().slice(0, 40) : undefined,
+      ...parsed,
+      aspectRatio: pickClosestAspectRatio(rawPhoto.width, rawPhoto.height),
+    });
+  }
+  if (parsedViews.length === 0) {
     return {
       status: 400,
       body: {
-        error: 'The primary room photo could not be read. Please re-upload a JPG, PNG, or WebP photo.',
+        error: 'The room photos could not be read. Please re-upload JPG, PNG, or WebP photos.',
       },
     };
   }
 
-  const parsedViews: ParsedRoomView[] = [
-    {
-      photoId: room.photos[0].id || 'photo_1',
-      ...primaryPhoto,
-      aspectRatio: pickClosestAspectRatio(room.photos[0].width, room.photos[0].height),
-    },
-  ];
-  if (room.photos[1]) {
-    const secondaryPhoto = parseDataUrl(room.photos[1].dataUrl);
-    if (secondaryPhoto) {
-      parsedViews.push({
-        photoId: room.photos[1].id || 'photo_2',
-        ...secondaryPhoto,
-        aspectRatio: pickClosestAspectRatio(room.photos[1].width, room.photos[1].height),
-      });
-    }
-  }
-  const mathSummary = buildMathSummary(room, items);
-  const artworkItems = items.filter((i) => i.category === 'artwork');
   const furnitureItems = items.filter((i) => i.category === 'furniture');
   const softItems = items.filter((i) => i.category === 'soft_furnishing');
+  const artworkItems = items.filter((i) => i.category === 'artwork');
 
   const describeItem = (item: ItemPayload) => {
     const sizeText = formatItemSize(item);
@@ -1057,101 +761,56 @@ export async function handleMakeoverRequest(rawBody: unknown): Promise<MakeoverH
     .filter(Boolean)
     .join('\n\n');
 
-  const dimensionsLine = mathSummary.hasRoomDims
-    ? `Dimensions: ${formatFtIn(room.lengthFt, room.lengthIn)} length × ${formatFtIn(room.widthFt, room.widthIn)} width × ${formatFtIn(room.heightFt, room.heightIn ?? 0)} ceiling height (approx. ${mathSummary.roomAreaSqFt} sq ft)`
-    : 'Dimensions: Not provided — estimate room proportions, ceiling height, and realistic furniture scale visually from the room photo(s).';
-  const footprintLine =
-    mathSummary.hasRoomDims && mathSummary.sizedFurnitureCount > 0
-      ? `Furniture footprint: approx. ${mathSummary.furnitureFootprintSqFt} sq ft (${mathSummary.coveragePct}% of floor area)`
-      : mathSummary.sizedFurnitureCount > 0
-      ? `Furniture footprint (for items with measurements): approx. ${mathSummary.furnitureFootprintSqFt} sq ft`
-      : 'Furniture footprint: Estimate realistic scale visually from the room photo.';
-  const mathNotesLine = mathSummary.hasRoomDims
-    ? mathSummary.mathNotes.length > 0
-      ? mathSummary.mathNotes.join(' ')
-      : 'No hard dimension conflicts detected by math alone; still inspect doors, closets, windows, radiators, and walkways visually.'
-    : 'No room measurements were entered; rely strictly on visual inspection of the uploaded room photo for doors, closets, windows, radiators, and walkways.';
-
-  const paintPreferenceLine = !room.allowPaint
-    ? 'NO — strictly keep the existing wall paint color unchanged.'
-    : room.paintColor
-    ? `YES — renter chose ${room.paintColor.name} (${room.paintColor.hex}). Apply this exact color visibly to the walls.`
-    : 'YES — renter wants a clearly visible, distinct, non-white warm renter-friendly paint color applied to the walls.';
-
-  const roomDimensionsText = `Room type: ${room.type}
-${dimensionsLine}
-${footprintLine}
-Obstacles noted by renter: ${room.obstacles.length > 0 ? room.obstacles.join(', ') : 'None checked (still check the room photos visually)'}
-Allowed to paint walls?: ${paintPreferenceLine}
-Dimension math notes: ${mathNotesLine}`;
+  const appliedPaint: PaintColorChoice | null = room.allowPaint
+    ? room.paintColor ?? FALLBACK_DISTINCT_PAINT
+    : null;
 
   const provider: 'openrouter' | 'gemini' = process.env.OPENROUTER_API_KEY?.trim()
     ? 'openrouter'
     : 'gemini';
 
   try {
-    const { parsedPlan, afterImageUrl, afterViews, appliedPaint } =
+    const { afterImageUrl, afterViews } =
       provider === 'openrouter'
         ? await runWithOpenRouter({
             room,
             views: parsedViews,
             itemsSummaryText,
-            roomDimensionsText,
-            artworkCount: artworkItems.length,
+            appliedPaint,
             editNote,
           })
         : await runWithGemini({
             room,
             views: parsedViews,
             itemsSummaryText,
-            roomDimensionsText,
-            artworkCount: artworkItems.length,
+            appliedPaint,
             editNote,
           });
 
     const normalizedPaintSuggestion = appliedPaint
       ? {
-          summary:
-            parsedPlan.paintSuggestion?.summary?.trim() ||
-            `Walls previewed in ${appliedPaint.name} (${appliedPaint.hex}).`,
-          shades: room.paintColor
-            ? [
-                {
-                  name: room.paintColor.name,
-                  hex: room.paintColor.hex,
-                  reason: 'Selected wall color applied in your preview.',
-                },
-              ]
-            : (parsedPlan.paintSuggestion?.shades?.length ?? 0) > 0
-            ? parsedPlan.paintSuggestion!.shades!
-            : [
-                {
-                  name: appliedPaint.name,
-                  hex: appliedPaint.hex,
-                  reason: 'Warm renter-friendly refresh applied in your preview.',
-                },
-              ],
+          summary: `Walls previewed in ${appliedPaint.name} (${appliedPaint.hex}).`,
+          shades: [
+            {
+              name: appliedPaint.name,
+              hex: appliedPaint.hex,
+              reason: room.paintColor
+                ? 'Selected wall color applied in your preview.'
+                : 'Warm renter-friendly color applied in your preview.',
+            },
+          ],
         }
       : null;
-
-    const normalizedPlacementTips = Array.isArray(parsedPlan.placementTips)
-      ? parsedPlan.placementTips
-          .filter((tip): tip is string => typeof tip === 'string' && tip.trim().length > 0)
-          .slice(0, 2)
-      : [];
 
     return {
       status: 200,
       body: {
         afterImageUrl,
         afterViews,
-        placementTips: normalizedPlacementTips,
+        placementTips: [],
         paintSuggestion: normalizedPaintSuggestion,
-        artGuide:
-          artworkItems.length > 0 && Array.isArray(parsedPlan.artGuide)
-            ? parsedPlan.artGuide
-            : [],
-        clearanceFlags: Array.isArray(parsedPlan.clearanceFlags) ? parsedPlan.clearanceFlags : [],
+        artGuide: [],
+        clearanceFlags: [],
         generatedAt: new Date().toISOString(),
         generatedWithPaint: room.allowPaint,
         usedItemPhotoCount: 0,

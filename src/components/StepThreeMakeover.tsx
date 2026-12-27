@@ -98,9 +98,14 @@ export function StepThreeMakeover({
           </h1>
           <p className="mt-4 text-[15px] leading-relaxed text-charcoal-muted max-w-[44ch] mx-auto">
             We’re arranging{' '}
-            {room.photos.length > 1 ? `both views of your ${room.type.toLowerCase()}` : `your ${room.type.toLowerCase()}`}
+            {room.photos.length === 1
+              ? `your ${room.type.toLowerCase()}`
+              : room.photos.length === 2
+              ? `both views of your ${room.type.toLowerCase()}`
+              : `all ${room.photos.length} views of your ${room.type.toLowerCase()}`}
             {hasRoomDims ? ` (${roomDimsDisplay})` : ''} using your {items.length}{' '}
-            {items.length === 1 ? 'piece' : 'pieces'}. This usually takes 15–30 seconds.
+            {items.length === 1 ? 'piece' : 'pieces'}. This usually takes{' '}
+            {room.photos.length > 1 ? '25–50 seconds.' : '15–30 seconds.'}
           </p>
         </div>
       </section>
@@ -231,60 +236,73 @@ export function StepThreeMakeover({
 
       {/* CORE FEATURE: Full-width 2-column desktop layout */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-9 items-start mb-10">
-        {/* Left: Before / After Slider(s) for all uploaded room views */}
-        <div className="lg:col-span-7 space-y-5">
-          {room.photos.map((photo, index) => {
-            const matchedAfterUrl =
-              result.afterViews?.find((v) => v.photoId === photo.id)?.afterImageUrl ||
-              (index === 0 ? result.afterImageUrl : '');
+        {/* Left: Before / After Slider(s) for all uploaded room views (up to 4 walls) */}
+        <div className="lg:col-span-8 space-y-5">
+          <div
+            className={`grid gap-5 ${
+              room.photos.length > 1 ? 'grid-cols-1 md:grid-cols-2' : 'grid-cols-1'
+            }`}
+          >
+            {room.photos.map((photo, index) => {
+              const viewTitle = photo.label?.trim() || `View ${index + 1}`;
+              const matchedAfterUrl =
+                result.afterViews?.find((v) => v.photoId === photo.id)?.afterImageUrl ||
+                (index === 0 ? result.afterImageUrl : '');
 
-            if (!matchedAfterUrl) {
+              if (!matchedAfterUrl) {
+                return (
+                  <div
+                    key={photo.id}
+                    className="bg-ivory border border-sand-border rounded-[16px] p-4 space-y-3 shadow-warm-soft"
+                  >
+                    <div className="flex items-center justify-between gap-3">
+                      <p className="text-[13px] font-semibold text-charcoal">{viewTitle}</p>
+                      <button
+                        type="button"
+                        onClick={onRegenerate}
+                        className="text-[12px] font-medium text-sage hover:text-sage-hover underline cursor-pointer"
+                      >
+                        Generate view
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-3 text-[13px] text-charcoal-muted">
+                      <img
+                        src={photo.dataUrl}
+                        alt={viewTitle}
+                        referrerPolicy="no-referrer"
+                        className="w-24 h-16 rounded-[8px] object-cover border border-sand-border shrink-0"
+                      />
+                      <p>
+                        Click Regenerate to create a makeover preview for {viewTitle}.
+                      </p>
+                    </div>
+                  </div>
+                );
+              }
+
               return (
-                <div
-                  key={photo.id}
-                  className="bg-ivory border border-sand-border rounded-[16px] p-4 space-y-3 shadow-warm-soft"
-                >
-                  <div className="flex items-center justify-between gap-3">
-                    <p className="text-[13px] font-semibold text-charcoal">View {index + 1}</p>
-                    <button
-                      type="button"
-                      onClick={onRegenerate}
-                      className="text-[12px] font-medium text-sage hover:text-sage-hover underline cursor-pointer"
-                    >
-                      Generate View {index + 1}
-                    </button>
-                  </div>
-                  <div className="flex items-center gap-3 text-[13px] text-charcoal-muted">
-                    <img
-                      src={photo.dataUrl}
-                      alt={`View ${index + 1} of your ${room.type.toLowerCase()}`}
-                      referrerPolicy="no-referrer"
-                      className="w-24 h-16 rounded-[8px] object-cover border border-sand-border shrink-0"
-                    />
-                    <p>
-                      This preview was created before both views were enabled. Click Regenerate to see a makeover for View {index + 1} too.
+                <div key={photo.id} className="space-y-2">
+                  {(room.photos.length > 1 || photo.label?.trim()) && (
+                    <p className="text-[13px] font-semibold text-charcoal">
+                      {viewTitle}
+                      {room.photos.length > 1 && (
+                        <span className="font-normal text-charcoal-muted">
+                          {' '}
+                          · {index + 1} of {room.photos.length}
+                        </span>
+                      )}
                     </p>
-                  </div>
+                  )}
+                  <BeforeAfterSlider
+                    beforeUrl={photo.dataUrl || primaryPhotoUrl}
+                    afterUrl={matchedAfterUrl}
+                    beforeAlt={`${viewTitle}: your original ${room.type.toLowerCase()} photo`}
+                    afterAlt={`${viewTitle}: your rearranged ${room.type.toLowerCase()} preview`}
+                  />
                 </div>
               );
-            }
-
-            return (
-              <div key={photo.id} className="space-y-2">
-                {room.photos.length > 1 && (
-                  <p className="text-[13px] font-semibold text-charcoal">
-                    View {index + 1} of {room.photos.length}
-                  </p>
-                )}
-                <BeforeAfterSlider
-                  beforeUrl={photo.dataUrl || primaryPhotoUrl}
-                  afterUrl={matchedAfterUrl}
-                  beforeAlt={`View ${index + 1}: your original ${room.type.toLowerCase()} photo`}
-                  afterAlt={`View ${index + 1}: your rearranged ${room.type.toLowerCase()} preview`}
-                />
-              </div>
-            );
-          })}
+            })}
+          </div>
 
           {/* Direct edit request form */}
           <form
@@ -328,133 +346,92 @@ export function StepThreeMakeover({
           </form>
         </div>
 
-        {/* Right: Single consolidated concise bullet-point notes section */}
-        <div className="lg:col-span-5 bg-ivory border border-sand-border rounded-[16px] p-6 md:p-7 shadow-warm-soft space-y-5">
-          <h2 className="font-display text-[24px] leading-snug font-medium text-charcoal">
-            Layout notes
-          </h2>
-
-          <ul className="space-y-3 list-disc pl-5 text-[15px] leading-[1.55] text-charcoal marker:text-sage">
-            {result.placementTips.slice(0, 2).map((tip, index) => (
-              <li key={`tip_${index}`}>{tip}</li>
-            ))}
-
-            {result.artGuide.map((entry, idx) => (
-              <li key={`art_${entry.itemLabel}_${idx}`}>
-                <span className="font-medium">{entry.itemLabel}:</span>{' '}
-                {[
-                  entry.wallZone,
-                  entry.hangingHeightInches ? `height ${entry.hangingHeightInches}` : '',
-                  entry.mountingMethod,
-                ]
-                  .filter(Boolean)
-                  .join(' · ')}
-              </li>
-            ))}
-
-            {result.clearanceFlags.map((flag, idx) => (
-              <li
-                key={`flag_${flag.itemLabel}_${idx}`}
-                className="text-terracotta-deep"
-              >
-                <span className="font-medium">{flag.itemLabel} ({flag.issueType}):</span>{' '}
-                <span className="text-charcoal">
-                  {flag.explanation}
-                  {flag.suggestion ? ` Try: ${flag.suggestion}` : ''}
-                </span>
-              </li>
-            ))}
-          </ul>
-
-          {/* Paint refresh suggestion (only when allowPaint is true) */}
-          {result.paintSuggestion && result.paintSuggestion.shades.length > 0 && (
-            <div className="border-t border-sand-border/70 pt-4 space-y-2.5">
-              <p className="text-[13px] font-semibold text-charcoal">
-                Suggested paint refresh
+        {/* Right: Clean wall paint controls (no layout notes) */}
+        <div className="lg:col-span-4 bg-ivory border border-sand-border rounded-[16px] p-6 shadow-warm-soft space-y-5">
+          <div className="flex items-center justify-between gap-4">
+            <div className="space-y-0.5">
+              <div className="flex items-center gap-2 text-[15px] font-medium text-charcoal">
+                <PaintRoller className="w-4 h-4 text-sage shrink-0" aria-hidden="true" />
+                <span>Allowed to paint walls?</span>
+              </div>
+              <p className="text-[12px] text-charcoal-muted">
+                {room.allowPaint
+                  ? 'On — click to keep original walls'
+                  : 'Off — click to try a paint color'}
               </p>
-              <div className="space-y-2">
-                {result.paintSuggestion.shades.map((shade) => (
-                  <div
-                    key={shade.name}
-                    className="flex items-center gap-3 bg-linen/80 border border-sand-border/70 rounded-[10px] p-2.5"
-                  >
-                    <span
-                      className="w-8 h-8 rounded-[7px] border border-charcoal/15 shrink-0"
-                      style={{ backgroundColor: shade.hex }}
-                      aria-hidden="true"
-                    />
-                    <div className="text-[13px] leading-snug">
-                      <p className="font-semibold text-charcoal">
-                        {shade.name}{' '}
-                        <span className="font-normal text-charcoal-muted">({shade.hex})</span>
-                      </p>
-                      <p className="text-charcoal-muted">{shade.reason}</p>
-                    </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={room.allowPaint}
+              aria-label="Toggle allowed to paint walls and regenerate"
+              onClick={() => onTogglePaintAndRegenerate(!room.allowPaint)}
+              className={`relative w-12 h-7 rounded-full shrink-0 transition-colors cursor-pointer ${
+                room.allowPaint ? 'bg-sage' : 'bg-sand-border'
+              }`}
+            >
+              <span
+                className={`absolute top-1 left-1 w-5 h-5 rounded-full bg-ivory shadow-sm transition-transform duration-150 ${
+                  room.allowPaint ? 'translate-x-5' : 'translate-x-0'
+                }`}
+              />
+            </button>
+          </div>
+
+          {room.allowPaint && (
+            <div className="border-t border-sand-border/70 pt-4 space-y-3">
+              {result.paintSuggestion && result.paintSuggestion.shades.length > 0 && (
+                <div className="flex items-center gap-3 bg-linen/80 border border-sand-border/70 rounded-[10px] p-2.5">
+                  <span
+                    className="w-8 h-8 rounded-[7px] border border-charcoal/15 shrink-0"
+                    style={{ backgroundColor: result.paintSuggestion.shades[0].hex }}
+                    aria-hidden="true"
+                  />
+                  <div className="text-[13px] leading-snug">
+                    <p className="font-semibold text-charcoal">
+                      {result.paintSuggestion.shades[0].name}{' '}
+                      <span className="font-normal text-charcoal-muted">
+                        ({result.paintSuggestion.shades[0].hex})
+                      </span>
+                    </p>
+                    <p className="text-charcoal-muted">Applied wall color</p>
                   </div>
-                ))}
+                </div>
+              )}
+
+              <div className="space-y-2">
+                <p className="text-[13px] font-medium text-charcoal">Try a different shade</p>
+                <div className="flex flex-wrap gap-2">
+                  {PAINT_SWATCHES.map((swatch) => {
+                    const active =
+                      room.paintColor?.hex === swatch.hex ||
+                      (!room.paintColor &&
+                        result.paintSuggestion?.shades?.[0]?.hex?.toUpperCase() ===
+                          swatch.hex.toUpperCase());
+                    return (
+                      <button
+                        key={swatch.hex}
+                        type="button"
+                        onClick={() => onSelectPaintColor(swatch)}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[9px] text-[12px] border transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-sage-soft border-sage text-charcoal font-medium'
+                            : 'bg-linen/80 border-sand-border text-charcoal-muted hover:text-charcoal'
+                        }`}
+                      >
+                        <span
+                          className="w-3 h-3 rounded-full border border-charcoal/20 shrink-0"
+                          style={{ backgroundColor: swatch.hex }}
+                          aria-hidden="true"
+                        />
+                        <span>{swatch.name}</span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             </div>
           )}
-
-          {/* Inline paint toggle */}
-          <div className="border-t border-sand-border/70 pt-4">
-            <div className="flex items-center justify-between gap-4">
-              <div className="space-y-0.5">
-                <div className="flex items-center gap-2 text-[14px] font-medium text-charcoal">
-                  <PaintRoller className="w-4 h-4 text-sage shrink-0" aria-hidden="true" />
-                  <span>Allowed to paint walls?</span>
-                </div>
-                <p className="text-[12px] text-charcoal-muted">
-                  {room.allowPaint
-                    ? 'On — click to keep original walls'
-                    : 'Off — click to try a paint refresh'}
-                </p>
-              </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={room.allowPaint}
-                aria-label="Toggle allowed to paint walls and regenerate"
-                onClick={() => onTogglePaintAndRegenerate(!room.allowPaint)}
-                className={`relative w-12 h-7 rounded-full shrink-0 transition-colors cursor-pointer ${
-                  room.allowPaint ? 'bg-sage' : 'bg-sand-border'
-                }`}
-              >
-                <span
-                  className={`absolute top-1 left-1 w-5 h-5 rounded-full bg-ivory shadow-sm transition-transform duration-150 ${
-                    room.allowPaint ? 'translate-x-5' : 'translate-x-0'
-                  }`}
-                />
-              </button>
-            </div>
-
-            {room.allowPaint && (
-              <div className="mt-3.5 flex flex-wrap gap-2">
-                {PAINT_SWATCHES.map((swatch) => {
-                  const active = room.paintColor?.hex === swatch.hex;
-                  return (
-                    <button
-                      key={swatch.hex}
-                      type="button"
-                      onClick={() => onSelectPaintColor(swatch)}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[9px] text-[12px] border transition-colors cursor-pointer ${
-                        active
-                          ? 'bg-sage-soft border-sage text-charcoal font-medium'
-                          : 'bg-linen/80 border-sand-border text-charcoal-muted hover:text-charcoal'
-                      }`}
-                    >
-                      <span
-                        className="w-3 h-3 rounded-full border border-charcoal/20 shrink-0"
-                        style={{ backgroundColor: swatch.hex }}
-                        aria-hidden="true"
-                      />
-                      <span>{swatch.name}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
         </div>
       </div>
 

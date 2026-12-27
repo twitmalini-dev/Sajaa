@@ -11,6 +11,7 @@ export type ObstacleOption = 'Doorway' | 'Closet door' | 'Window' | 'Radiator/Ve
 export interface RoomPhoto {
   id: string;
   name: string;
+  label?: string;
   dataUrl: string;
   width: number;
   height: number;
