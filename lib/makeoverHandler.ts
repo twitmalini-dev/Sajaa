@@ -516,8 +516,18 @@ function buildImageEditPrompt(args: {
   parsedPlan: MakeoverPlan;
   appliedPaint: PaintColorChoice | null;
   editNote?: string;
+  viewIndex?: number;
+  totalViews?: number;
 }): string {
-  const { room, itemsSummaryText, parsedPlan, appliedPaint, editNote } = args;
+  const {
+    room,
+    itemsSummaryText,
+    parsedPlan,
+    appliedPaint,
+    editNote,
+    viewIndex = 0,
+    totalViews = 1,
+  } = args;
 
   const paintInstruction = appliedPaint
     ? `WALL PAINT (MUST APPLY VISIBLY): Repaint ALL main visible wall surfaces in this exact color — ${appliedPaint.name} (${appliedPaint.hex}) — using a realistic matte interior paint finish that follows the room's natural daylight, corners, and shadows. The wall color change MUST be clearly noticeable compared to IMAGE 1. Keep the ceiling, baseboards, trim, doors, windows, radiators, and flooring in their original colors.`
@@ -530,8 +540,14 @@ function buildImageEditPrompt(args: {
     ? `ROOM DIMENSIONS: ${formatFtIn(room.lengthFt, room.lengthIn)} × ${formatFtIn(room.widthFt, room.widthIn)}, ceiling ${formatFtIn(room.heightFt, room.heightIn ?? 0)}. Respect realistic real-world scale.`
     : `ROOM SCALE: Exact dimensions were not entered — match realistic real-world proportions directly from IMAGE 1's architecture (door frames, windows, baseboards, and floor planks).`;
 
+  const angleNote =
+    totalViews > 1
+      ? `CAMERA VIEW: This is View ${viewIndex + 1} of ${totalViews} of the exact same room makeover. Keep the furniture styles, materials, colors, rug, artwork, and wall paint color completely consistent with the shared arrangement plan, viewed naturally from IMAGE 1's specific camera angle.`
+      : '';
+
   return [
     `TASK: Create a realistic edited photograph of IMAGE 1 (the renter's real ${room.type.toLowerCase()} photo) with the selected belongings thoughtfully arranged inside that exact room.`,
+    angleNote,
     `ARCHITECTURE LOCK: Keep the exact same room layout, camera angle, ceiling, flooring, doors, windows, radiators/vents, and daylight direction from IMAGE 1. Do not widen the room or turn it into a different house.`,
     paintInstruction,
     roomDimsLine,
@@ -545,18 +561,25 @@ function buildImageEditPrompt(args: {
     .join('\n\n');
 }
 
+interface ParsedRoomView {
+  photoId: string;
+  mimeType: string;
+  data: string;
+  fullUrl: string;
+  aspectRatio: SupportedAspectRatio;
+}
+
 async function runWithOpenRouter(args: {
   room: MakeoverRequestPayload['room'];
-  primaryPhoto: { mimeType: string; data: string; fullUrl: string };
-  secondaryPhoto: { mimeType: string; data: string; fullUrl: string } | null;
+  views: ParsedRoomView[];
   itemsSummaryText: string;
   roomDimensionsText: string;
-  aspectRatio: SupportedAspectRatio;
   artworkCount: number;
   editNote?: string;
 }): Promise<{
   parsedPlan: MakeoverPlan;
   afterImageUrl: string;
+  afterViews: Array<{ photoId: string; afterImageUrl: string }>;
   appliedPaint: PaintColorChoice | null;
 }> {
   const rawKey = process.env.OPENROUTER_API_KEY || '';
@@ -583,6 +606,9 @@ async function runWithOpenRouter(args: {
     'X-Title': 'sajaa.',
   };
 
+  const primaryPhoto = args.views[0];
+  const secondaryPhoto = args.views[1] ?? null;
+
   // Step 1: Structured room plan via OpenRouter
   const planContent: Array<
     | { type: 'text'; text: string }
@@ -590,14 +616,17 @@ async function runWithOpenRouter(args: {
   > = [
     {
       type: 'text',
-      text: 'You are helping a renter settle into their new apartment using the furniture and belongings they selected. Write like a warm, observant, calm friend who has good spatial instincts and never tells them to buy new furniture.\n\nPrimary room photo (the exact view we will edit for the makeover):',
+      text: 'You are helping a renter settle into their new apartment using the furniture and belongings they selected. Write like a warm, observant, calm friend who has good spatial instincts and never tells them to buy new furniture.\n\nRoom photo 1 (first camera angle to edit):',
     },
-    { type: 'image_url', image_url: { url: args.primaryPhoto.fullUrl } },
+    { type: 'image_url', image_url: { url: primaryPhoto.fullUrl } },
   ];
 
-  if (args.secondaryPhoto) {
-    planContent.push({ type: 'text', text: 'Second room photo (additional angle for spatial context):' });
-    planContent.push({ type: 'image_url', image_url: { url: args.secondaryPhoto.fullUrl } });
+  if (secondaryPhoto) {
+    planContent.push({
+      type: 'text',
+      text: 'Room photo 2 (second camera angle of the exact same room — we will also edit this view so both angles match):',
+    });
+    planContent.push({ type: 'image_url', image_url: { url: secondaryPhoto.fullUrl } });
   }
 
   planContent.push({
@@ -649,94 +678,129 @@ async function runWithOpenRouter(args: {
   const parsedPlan = parseJsonLeniently(rawPlanText);
   const appliedPaint = resolveAppliedPaint(args.room, parsedPlan);
 
-  // Step 2: Single-pass room edit using only IMAGE 1 + selected items + paint directive
-  const imagePrompt = buildImageEditPrompt({
-    room: args.room,
-    itemsSummaryText: args.itemsSummaryText,
-    parsedPlan,
-    appliedPaint,
-    editNote: args.editNote,
-  });
-
-  console.log('OpenRouter makeover single-pass image edit:', {
-    imageModel,
-    allowPaint: args.room.allowPaint,
-    appliedPaint,
-  });
-
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 45_000);
-
-  try {
-    const imageResponse = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-      method: 'POST',
-      headers,
-      signal: controller.signal,
-      body: JSON.stringify({
-        model: imageModel,
-        messages: [
-          {
-            role: 'user',
-            content: [
-              {
-                type: 'text',
-                text: 'IMAGE 1 — BASE ROOM PHOTO (edit this exact room with the selected items and wall paint instruction below):',
-              },
-              { type: 'image_url', image_url: { url: args.primaryPhoto.fullUrl } },
-              { type: 'text', text: imagePrompt },
-            ],
-          },
-        ],
-        modalities: ['image', 'text'],
-        image_config: {
-          aspect_ratio: args.aspectRatio,
-        },
-      }),
+  // Step 2: Generate makeover edits for all uploaded views in parallel
+  const generateSingleView = async (view: ParsedRoomView, viewIndex: number) => {
+    const imagePrompt = buildImageEditPrompt({
+      room: args.room,
+      itemsSummaryText: args.itemsSummaryText,
+      parsedPlan,
+      appliedPaint,
+      editNote: args.editNote,
+      viewIndex,
+      totalViews: args.views.length,
     });
 
-    const imageJson = (await imageResponse.json().catch(() => ({}))) as {
-      error?: { message?: string; code?: number };
-      choices?: Array<{ message?: unknown }>;
-    };
+    console.log('OpenRouter makeover single-pass image edit:', {
+      imageModel,
+      view: viewIndex + 1,
+      totalViews: args.views.length,
+      allowPaint: args.room.allowPaint,
+      appliedPaint,
+    });
 
-    if (!imageResponse.ok) {
-      const errMsg =
-        imageJson.error?.message || `OpenRouter image request failed (${imageResponse.status})`;
-      console.error('OpenRouter image step failed:', {
-        status: imageResponse.status,
-        model: imageModel,
-        keyDiag,
-        errMsg,
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 45_000);
+
+    try {
+      const imageResponse = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+        method: 'POST',
+        headers,
+        signal: controller.signal,
+        body: JSON.stringify({
+          model: imageModel,
+          messages: [
+            {
+              role: 'user',
+              content: [
+                {
+                  type: 'text',
+                  text: `IMAGE 1 — BASE ROOM PHOTO (View ${viewIndex + 1} of ${args.views.length} — edit this exact angle with the selected items and wall paint instruction below):`,
+                },
+                { type: 'image_url', image_url: { url: view.fullUrl } },
+                { type: 'text', text: imagePrompt },
+              ],
+            },
+          ],
+          modalities: ['image', 'text'],
+          image_config: {
+            aspect_ratio: view.aspectRatio,
+          },
+        }),
       });
-      throw new Error(`${imageResponse.status} ${errMsg} [${keyDiag}, model=${imageModel}]`);
-    }
 
-    const afterImageUrl = extractImageUrlFromOpenRouterMessage(imageJson.choices?.[0]?.message);
-    if (!afterImageUrl) {
-      throw new Error('OpenRouter did not return a makeover image preview. Please try again.');
-    }
+      const imageJson = (await imageResponse.json().catch(() => ({}))) as {
+        error?: { message?: string; code?: number };
+        choices?: Array<{ message?: unknown }>;
+      };
 
-    return { parsedPlan, afterImageUrl, appliedPaint };
-  } finally {
-    clearTimeout(timeoutId);
+      if (!imageResponse.ok) {
+        const errMsg =
+          imageJson.error?.message || `OpenRouter image request failed (${imageResponse.status})`;
+        console.error('OpenRouter image step failed:', {
+          view: viewIndex + 1,
+          status: imageResponse.status,
+          model: imageModel,
+          keyDiag,
+          errMsg,
+        });
+        throw new Error(`${imageResponse.status} ${errMsg} [${keyDiag}, model=${imageModel}]`);
+      }
+
+      const url = extractImageUrlFromOpenRouterMessage(imageJson.choices?.[0]?.message);
+      if (!url) {
+        throw new Error('OpenRouter did not return a makeover image preview. Please try again.');
+      }
+
+      return { photoId: view.photoId, afterImageUrl: url };
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  };
+
+  const viewResults = await Promise.allSettled(
+    args.views.map((view, idx) => generateSingleView(view, idx))
+  );
+
+  const primaryResult = viewResults[0];
+  if (primaryResult.status === 'rejected') {
+    throw primaryResult.reason;
   }
+
+  const afterViews: Array<{ photoId: string; afterImageUrl: string }> = [primaryResult.value];
+  for (let i = 1; i < viewResults.length; i++) {
+    const res = viewResults[i];
+    if (res.status === 'fulfilled') {
+      afterViews.push(res.value);
+    } else {
+      console.warn(`OpenRouter view ${i + 1} generation failed, keeping primary view:`, res.reason);
+    }
+  }
+
+  return {
+    parsedPlan,
+    afterImageUrl: primaryResult.value.afterImageUrl,
+    afterViews,
+    appliedPaint,
+  };
 }
 
 async function runWithGemini(args: {
   room: MakeoverRequestPayload['room'];
-  primaryPhoto: { mimeType: string; data: string; fullUrl: string };
-  secondaryPhoto: { mimeType: string; data: string; fullUrl: string } | null;
+  views: ParsedRoomView[];
   itemsSummaryText: string;
   roomDimensionsText: string;
-  aspectRatio: SupportedAspectRatio;
   artworkCount: number;
   editNote?: string;
 }): Promise<{
   parsedPlan: MakeoverPlan;
   afterImageUrl: string;
+  afterViews: Array<{ photoId: string; afterImageUrl: string }>;
   appliedPaint: PaintColorChoice | null;
 }> {
   const ai = getAiClient();
+
+  const primaryPhoto = args.views[0];
+  const secondaryPhoto = args.views[1] ?? null;
 
   const planInput: Array<
     | { type: 'text'; text: string }
@@ -744,17 +808,20 @@ async function runWithGemini(args: {
   > = [
     {
       type: 'text',
-      text: 'You are helping a renter settle into their new apartment using the furniture and belongings they selected. Write like a warm, observant, calm friend who has good spatial instincts and never tells them to buy new furniture.\n\nPrimary room photo (the exact view we will edit for the makeover):',
+      text: 'You are helping a renter settle into their new apartment using the furniture and belongings they selected. Write like a warm, observant, calm friend who has good spatial instincts and never tells them to buy new furniture.\n\nRoom photo 1 (first camera angle to edit):',
     },
-    { type: 'image', mime_type: args.primaryPhoto.mimeType, data: args.primaryPhoto.data },
+    { type: 'image', mime_type: primaryPhoto.mimeType, data: primaryPhoto.data },
   ];
 
-  if (args.secondaryPhoto) {
-    planInput.push({ type: 'text', text: 'Second room photo (additional angle for spatial context):' });
+  if (secondaryPhoto) {
+    planInput.push({
+      type: 'text',
+      text: 'Room photo 2 (second camera angle of the exact same room — we will also edit this view so both angles match):',
+    });
     planInput.push({
       type: 'image',
-      mime_type: args.secondaryPhoto.mimeType,
-      data: args.secondaryPhoto.data,
+      mime_type: secondaryPhoto.mimeType,
+      data: secondaryPhoto.data,
     });
   }
 
@@ -870,42 +937,72 @@ async function runWithGemini(args: {
   const parsedPlan = parseJsonLeniently(planRaw);
   const appliedPaint = resolveAppliedPaint(args.room, parsedPlan);
 
-  // Step 2: Single-pass room edit via Gemini
-  const imagePrompt = buildImageEditPrompt({
-    room: args.room,
-    itemsSummaryText: args.itemsSummaryText,
-    parsedPlan,
-    appliedPaint,
-    editNote: args.editNote,
-  });
+  // Step 2: Generate makeover edits for all uploaded views in parallel via Gemini
+  const generateSingleGeminiView = async (view: ParsedRoomView, viewIndex: number) => {
+    const imagePrompt = buildImageEditPrompt({
+      room: args.room,
+      itemsSummaryText: args.itemsSummaryText,
+      parsedPlan,
+      appliedPaint,
+      editNote: args.editNote,
+      viewIndex,
+      totalViews: args.views.length,
+    });
 
-  const imageInteraction = await ai.interactions.create({
-    model: 'gemini-3.1-flash-lite-image',
-    input: [
-      {
-        type: 'text',
-        text: 'IMAGE 1 — BASE ROOM PHOTO (edit this exact room with the selected items and wall paint instruction below):',
-      },
-      {
+    const imageInteraction = await ai.interactions.create({
+      model: 'gemini-3.1-flash-lite-image',
+      input: [
+        {
+          type: 'text',
+          text: `IMAGE 1 — BASE ROOM PHOTO (View ${viewIndex + 1} of ${args.views.length} — edit this exact angle with the selected items and wall paint instruction below):`,
+        },
+        {
+          type: 'image',
+          mime_type: view.mimeType,
+          data: view.data,
+        },
+        { type: 'text', text: imagePrompt },
+      ],
+      response_format: {
         type: 'image',
-        mime_type: args.primaryPhoto.mimeType,
-        data: args.primaryPhoto.data,
+        aspect_ratio: view.aspectRatio,
       },
-      { type: 'text', text: imagePrompt },
-    ],
-    response_format: {
-      type: 'image',
-      aspect_ratio: args.aspectRatio,
-    },
-    store: false,
-  });
+      store: false,
+    });
 
-  const afterImageUrl = extractImageDataUrlFromInteraction(imageInteraction);
-  if (!afterImageUrl) {
-    throw new Error('The image model did not return a preview image. Please try again.');
+    const url = extractImageDataUrlFromInteraction(imageInteraction);
+    if (!url) {
+      throw new Error('The image model did not return a preview image. Please try again.');
+    }
+
+    return { photoId: view.photoId, afterImageUrl: url };
+  };
+
+  const viewResults = await Promise.allSettled(
+    args.views.map((view, idx) => generateSingleGeminiView(view, idx))
+  );
+
+  const primaryResult = viewResults[0];
+  if (primaryResult.status === 'rejected') {
+    throw primaryResult.reason;
   }
 
-  return { parsedPlan, afterImageUrl, appliedPaint };
+  const afterViews: Array<{ photoId: string; afterImageUrl: string }> = [primaryResult.value];
+  for (let i = 1; i < viewResults.length; i++) {
+    const res = viewResults[i];
+    if (res.status === 'fulfilled') {
+      afterViews.push(res.value);
+    } else {
+      console.warn(`Gemini view ${i + 1} generation failed, keeping primary view:`, res.reason);
+    }
+  }
+
+  return {
+    parsedPlan,
+    afterImageUrl: primaryResult.value.afterImageUrl,
+    afterViews,
+    appliedPaint,
+  };
 }
 
 export async function handleMakeoverRequest(rawBody: unknown): Promise<MakeoverHandlerResult> {
@@ -925,7 +1022,23 @@ export async function handleMakeoverRequest(rawBody: unknown): Promise<MakeoverH
     };
   }
 
-  const secondaryPhoto = room.photos[1] ? parseDataUrl(room.photos[1].dataUrl) : null;
+  const parsedViews: ParsedRoomView[] = [
+    {
+      photoId: room.photos[0].id || 'photo_1',
+      ...primaryPhoto,
+      aspectRatio: pickClosestAspectRatio(room.photos[0].width, room.photos[0].height),
+    },
+  ];
+  if (room.photos[1]) {
+    const secondaryPhoto = parseDataUrl(room.photos[1].dataUrl);
+    if (secondaryPhoto) {
+      parsedViews.push({
+        photoId: room.photos[1].id || 'photo_2',
+        ...secondaryPhoto,
+        aspectRatio: pickClosestAspectRatio(room.photos[1].width, room.photos[1].height),
+      });
+    }
+  }
   const mathSummary = buildMathSummary(room, items);
   const artworkItems = items.filter((i) => i.category === 'artwork');
   const furnitureItems = items.filter((i) => i.category === 'furniture');
@@ -972,31 +1085,26 @@ Obstacles noted by renter: ${room.obstacles.length > 0 ? room.obstacles.join(', 
 Allowed to paint walls?: ${paintPreferenceLine}
 Dimension math notes: ${mathNotesLine}`;
 
-  const aspectRatio = pickClosestAspectRatio(room.photos[0].width, room.photos[0].height);
   const provider: 'openrouter' | 'gemini' = process.env.OPENROUTER_API_KEY?.trim()
     ? 'openrouter'
     : 'gemini';
 
   try {
-    const { parsedPlan, afterImageUrl, appliedPaint } =
+    const { parsedPlan, afterImageUrl, afterViews, appliedPaint } =
       provider === 'openrouter'
         ? await runWithOpenRouter({
             room,
-            primaryPhoto,
-            secondaryPhoto,
+            views: parsedViews,
             itemsSummaryText,
             roomDimensionsText,
-            aspectRatio,
             artworkCount: artworkItems.length,
             editNote,
           })
         : await runWithGemini({
             room,
-            primaryPhoto,
-            secondaryPhoto,
+            views: parsedViews,
             itemsSummaryText,
             roomDimensionsText,
-            aspectRatio,
             artworkCount: artworkItems.length,
             editNote,
           });
@@ -1036,6 +1144,7 @@ Dimension math notes: ${mathNotesLine}`;
       status: 200,
       body: {
         afterImageUrl,
+        afterViews,
         placementTips: normalizedPlacementTips,
         paintSuggestion: normalizedPaintSuggestion,
         artGuide:

@@ -69,13 +69,17 @@ export function saveDraft(draft: SajaaDraft): void {
     window.localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(draft));
   } catch {
     // Gracefully stay within browser storage limits by dropping cached image preview first if needed
-    if (draft.latestResult?.afterImageUrl) {
+    if (
+      draft.latestResult &&
+      (draft.latestResult.afterImageUrl || (draft.latestResult.afterViews?.length ?? 0) > 0)
+    ) {
       try {
         const trimmed: SajaaDraft = {
           ...draft,
           latestResult: {
             ...draft.latestResult,
             afterImageUrl: '',
+            afterViews: [],
           },
         };
         window.localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(trimmed));

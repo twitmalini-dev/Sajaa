@@ -97,7 +97,8 @@ export function StepThreeMakeover({
             {LOADING_MESSAGES[messageIdx]}
           </h1>
           <p className="mt-4 text-[15px] leading-relaxed text-charcoal-muted max-w-[44ch] mx-auto">
-            We’re arranging your {room.type.toLowerCase()}
+            We’re arranging{' '}
+            {room.photos.length > 1 ? `both views of your ${room.type.toLowerCase()}` : `your ${room.type.toLowerCase()}`}
             {hasRoomDims ? ` (${roomDimsDisplay})` : ''} using your {items.length}{' '}
             {items.length === 1 ? 'piece' : 'pieces'}. This usually takes 15–30 seconds.
           </p>
@@ -230,28 +231,60 @@ export function StepThreeMakeover({
 
       {/* CORE FEATURE: Full-width 2-column desktop layout */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-9 items-start mb-10">
-        {/* Left: Before / After Slider */}
-        <div className="lg:col-span-7 space-y-4">
-          <BeforeAfterSlider
-            beforeUrl={primaryPhotoUrl}
-            afterUrl={result.afterImageUrl}
-            beforeAlt={`Your original ${room.type.toLowerCase()} photo`}
-            afterAlt={`Your rearranged ${room.type.toLowerCase()} preview using your belongings`}
-          />
+        {/* Left: Before / After Slider(s) for all uploaded room views */}
+        <div className="lg:col-span-7 space-y-5">
+          {room.photos.map((photo, index) => {
+            const matchedAfterUrl =
+              result.afterViews?.find((v) => v.photoId === photo.id)?.afterImageUrl ||
+              (index === 0 ? result.afterImageUrl : '');
 
-          {room.photos.length > 1 && (
-            <div className="flex items-center gap-3 text-[13px] text-charcoal-muted bg-oatmeal/35 border border-sand-border/70 rounded-[12px] p-3">
-              <img
-                src={room.photos[1].dataUrl}
-                alt="Second room angle used for layout context"
-                referrerPolicy="no-referrer"
-                className="w-16 h-12 rounded-[8px] object-cover border border-sand-border shrink-0"
-              />
-              <p>
-                Your second room photo was also used to understand door swings, wall depth, and light direction.
-              </p>
-            </div>
-          )}
+            if (!matchedAfterUrl) {
+              return (
+                <div
+                  key={photo.id}
+                  className="bg-ivory border border-sand-border rounded-[16px] p-4 space-y-3 shadow-warm-soft"
+                >
+                  <div className="flex items-center justify-between gap-3">
+                    <p className="text-[13px] font-semibold text-charcoal">View {index + 1}</p>
+                    <button
+                      type="button"
+                      onClick={onRegenerate}
+                      className="text-[12px] font-medium text-sage hover:text-sage-hover underline cursor-pointer"
+                    >
+                      Generate View {index + 1}
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-3 text-[13px] text-charcoal-muted">
+                    <img
+                      src={photo.dataUrl}
+                      alt={`View ${index + 1} of your ${room.type.toLowerCase()}`}
+                      referrerPolicy="no-referrer"
+                      className="w-24 h-16 rounded-[8px] object-cover border border-sand-border shrink-0"
+                    />
+                    <p>
+                      This preview was created before both views were enabled. Click Regenerate to see a makeover for View {index + 1} too.
+                    </p>
+                  </div>
+                </div>
+              );
+            }
+
+            return (
+              <div key={photo.id} className="space-y-2">
+                {room.photos.length > 1 && (
+                  <p className="text-[13px] font-semibold text-charcoal">
+                    View {index + 1} of {room.photos.length}
+                  </p>
+                )}
+                <BeforeAfterSlider
+                  beforeUrl={photo.dataUrl || primaryPhotoUrl}
+                  afterUrl={matchedAfterUrl}
+                  beforeAlt={`View ${index + 1}: your original ${room.type.toLowerCase()} photo`}
+                  afterAlt={`View ${index + 1}: your rearranged ${room.type.toLowerCase()} preview`}
+                />
+              </div>
+            );
+          })}
 
           {/* Direct edit request form */}
           <form

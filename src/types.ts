@@ -78,8 +78,14 @@ export interface ClearanceFlag {
   suggestion: string;
 }
 
+export interface MakeoverView {
+  photoId: string;
+  afterImageUrl: string;
+}
+
 export interface MakeoverResult {
   afterImageUrl: string;
+  afterViews?: MakeoverView[];
   placementTips: string[];
   paintSuggestion: PaintSuggestion | null;
   artGuide: ArtGuideEntry[];
