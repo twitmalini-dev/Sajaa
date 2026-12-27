@@ -94,9 +94,26 @@
   animation: soft-breathe 2.4s ease-in-out infinite;
 }
 
+@keyframes slider-nudge {
+  0%, 100% {
+    transform: translate(-50%, -50%) translateX(0);
+  }
+  30% {
+    transform: translate(-50%, -50%) translateX(-10px);
+  }
+  65% {
+    transform: translate(-50%, -50%) translateX(10px);
+  }
+}
+
+.animate-slider-nudge {
+  animation: slider-nudge 1.15s cubic-bezier(0.37, 0, 0.63, 1) 0.45s 1 both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-gentle-rise,
-  .animate-soft-breathe {
+  .animate-soft-breathe,
+  .animate-slider-nudge {
     animation: none;
   }
   html {

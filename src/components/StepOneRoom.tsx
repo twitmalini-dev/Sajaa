@@ -10,10 +10,12 @@ interface StepOneRoomProps {
   onNext: () => void;
 }
 
-const MAX_ROOM_PHOTOS = 2;
+const MAX_ROOM_PHOTOS = 4;
 const WALL_LABEL_PLACEHOLDERS = [
-  'e.g. Window side',
-  'e.g. Entry door side',
+  'e.g. Main wall / window side',
+  'e.g. Opposite wall / entry door',
+  'e.g. Left corner angle',
+  'e.g. Right corner angle',
 ];
 
 export function StepOneRoom({ room, onChange, onNext }: StepOneRoomProps) {
@@ -32,7 +34,7 @@ export function StepOneRoom({ room, onChange, onNext }: StepOneRoomProps) {
 
     const remainingSlots = MAX_ROOM_PHOTOS - room.photos.length;
     if (remainingSlots <= 0) {
-      setUploadError('You can add up to 2 opposite views of this room. Remove one to replace it.');
+      setUploadError(`You can add up to ${MAX_ROOM_PHOTOS} photos of this room. Remove one to replace it.`);
       return;
     }
 
@@ -56,9 +58,12 @@ export function StepOneRoom({ room, onChange, onNext }: StepOneRoomProps) {
           height: compressed.height,
         });
       }
+      const nextPhotos = [...room.photos, ...added];
+      const hasValidPrimary = nextPhotos.some((p) => p.id === room.primaryPhotoId);
       onChange({
         ...room,
-        photos: [...room.photos, ...added],
+        primaryPhotoId: hasValidPrimary ? room.primaryPhotoId : nextPhotos[0]?.id,
+        photos: nextPhotos,
       });
     } catch {
       setUploadError('We could not read one of those photos. Please try another image file.');
@@ -71,9 +76,19 @@ export function StepOneRoom({ room, onChange, onNext }: StepOneRoomProps) {
   };
 
   const removePhoto = (photoId: string) => {
+    const nextPhotos = room.photos.filter((p) => p.id !== photoId);
     onChange({
       ...room,
-      photos: room.photos.filter((p) => p.id !== photoId),
+      primaryPhotoId:
+        room.primaryPhotoId === photoId ? nextPhotos[0]?.id : room.primaryPhotoId,
+      photos: nextPhotos,
+    });
+  };
+
+  const selectPrimaryPhoto = (photoId: string) => {
+    onChange({
+      ...room,
+      primaryPhotoId: photoId,
     });
   };
 
@@ -187,11 +202,11 @@ export function StepOneRoom({ room, onChange, onNext }: StepOneRoomProps) {
                   {isProcessing
                     ? 'Preparing your photo…'
                     : room.photos.length === 0
-                    ? 'Drag & drop 1–2 opposite room photos here'
-                    : 'Add the opposite view (optional)'}
+                    ? 'Drag & drop 1–4 room photos here'
+                    : 'Add another angle for context (optional)'}
                 </p>
                 <p className="text-[14px] text-charcoal-muted mt-1.5">
-                  Each photo is edited at full resolution — View 2 matches View 1’s paint &amp; finishes
+                  Extra photos help us understand the room — we’ll generate one makeover on your chosen main photo
                 </p>
               </div>
             )}
@@ -204,49 +219,71 @@ export function StepOneRoom({ room, onChange, onNext }: StepOneRoomProps) {
 
             {room.photos.length > 0 && (
               <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 gap-4">
-                {room.photos.map((photo, index) => (
-                  <div
-                    key={photo.id}
-                    className="relative rounded-[12px] overflow-hidden border border-sand-border bg-oatmeal/40 group"
-                  >
-                    <img
-                      src={photo.dataUrl}
-                      alt={photo.label?.trim() || `Room view ${index + 1}`}
-                      referrerPolicy="no-referrer"
-                      className="w-full aspect-[4/3] object-cover"
-                    />
-                    <div className="p-2.5 bg-ivory space-y-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[12px] font-semibold text-charcoal">
-                          View {index + 1}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => removePhoto(photo.id)}
-                          className="inline-flex items-center gap-1 text-[12px] text-charcoal-muted hover:text-terracotta-deep transition-colors cursor-pointer shrink-0"
-                          aria-label={`Remove view ${index + 1}`}
-                        >
-                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>Remove</span>
-                        </button>
-                      </div>
-                      <input
-                        type="text"
-                        maxLength={40}
-                        value={photo.label ?? ''}
-                        onChange={(e) => updatePhotoLabel(photo.id, e.target.value)}
-                        placeholder={WALL_LABEL_PLACEHOLDERS[index] || 'e.g. Wall name (optional)'}
-                        aria-label={`Label for view ${index + 1}`}
-                        className="w-full h-9 px-2.5 rounded-[8px] border border-sand-border bg-linen/70 text-[12px] text-charcoal focus:border-sage focus:bg-ivory transition-colors"
+                {room.photos.map((photo, index) => {
+                  const effectivePrimaryId = room.primaryPhotoId ?? room.photos[0]?.id;
+                  const isMain = photo.id === effectivePrimaryId;
+                  return (
+                    <div
+                      key={photo.id}
+                      className={`relative rounded-[12px] overflow-hidden border bg-oatmeal/40 group transition-colors ${
+                        isMain && room.photos.length > 1
+                          ? 'border-sage ring-1 ring-sage/35'
+                          : 'border-sand-border'
+                      }`}
+                    >
+                      <img
+                        src={photo.dataUrl}
+                        alt={photo.label?.trim() || `Room photo ${index + 1}`}
+                        referrerPolicy="no-referrer"
+                        className="w-full aspect-[4/3] object-cover"
                       />
+                      <div className="p-2.5 bg-ivory space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          {room.photos.length > 1 ? (
+                            <button
+                              type="button"
+                              onClick={() => selectPrimaryPhoto(photo.id)}
+                              className={`text-[12px] font-semibold transition-colors cursor-pointer ${
+                                isMain
+                                  ? 'text-sage'
+                                  : 'text-charcoal-muted hover:text-charcoal underline underline-offset-2'
+                              }`}
+                            >
+                              {isMain ? 'Main makeover photo' : 'Use for makeover'}
+                            </button>
+                          ) : (
+                            <span className="text-[12px] font-semibold text-charcoal">
+                              Main makeover photo
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => removePhoto(photo.id)}
+                            className="inline-flex items-center gap-1 text-[12px] text-charcoal-muted hover:text-terracotta-deep transition-colors cursor-pointer shrink-0"
+                            aria-label={`Remove photo ${index + 1}`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Remove</span>
+                          </button>
+                        </div>
+                        <input
+                          type="text"
+                          maxLength={40}
+                          value={photo.label ?? ''}
+                          onChange={(e) => updatePhotoLabel(photo.id, e.target.value)}
+                          placeholder={WALL_LABEL_PLACEHOLDERS[index] || 'e.g. Wall name (optional)'}
+                          aria-label={`Label for photo ${index + 1}`}
+                          className="w-full h-9 px-2.5 rounded-[8px] border border-sand-border bg-linen/70 text-[12px] text-charcoal focus:border-sage focus:bg-ivory transition-colors"
+                        />
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
           <p className="text-[13px] leading-relaxed text-charcoal-muted px-1">
-            Tip: Upload two opposite views (for example, the window side and the entry door side). Each photo is edited separately at full resolution—never stitched—with View 2 matching View 1’s paint color, curtains, fabrics, and finishes.
+            Tip: Upload multiple angles so we can see doorways, windows, and walls. Pick whichever photo you’d like transformed — we’ll generate one clean, consistent makeover view.
           </p>
         </div>
 

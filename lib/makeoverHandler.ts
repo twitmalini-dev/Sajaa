@@ -52,9 +52,6 @@ export interface MakeoverRequestPayload {
     obstacles: string[];
     allowPaint: boolean;
     paintColor?: PaintColorChoice | null;
-    viewLabel?: string;
-    referenceViewUrl?: string;
-    referenceViewLabel?: string;
     photos: RoomPhotoPayload[];
   };
   items: ItemPayload[];
@@ -345,18 +342,6 @@ function validateRequest(
         ...payload.room,
         allowPaint: Boolean(payload.room.allowPaint),
         paintColor: normalizedPaintColor,
-        viewLabel:
-          typeof payload.room.viewLabel === 'string'
-            ? payload.room.viewLabel.trim().slice(0, 40)
-            : undefined,
-        referenceViewUrl:
-          typeof payload.room.referenceViewUrl === 'string'
-            ? payload.room.referenceViewUrl
-            : undefined,
-        referenceViewLabel:
-          typeof payload.room.referenceViewLabel === 'string'
-            ? payload.room.referenceViewLabel.trim().slice(0, 40)
-            : undefined,
       },
       items: normalizedItems,
       editNote: editNote || undefined,
@@ -370,23 +355,18 @@ function buildBaseStagePrompt(args: {
   appliedPaint: PaintColorChoice | null;
   editNote?: string;
   hasFinishingPass: boolean;
-  hasReferenceView: boolean;
+  contextPhotoCount: number;
 }): string {
-  const { room, baseItemsSummaryText, appliedPaint, editNote, hasFinishingPass, hasReferenceView } =
+  const { room, baseItemsSummaryText, appliedPaint, editNote, hasFinishingPass, contextPhotoCount } =
     args;
-  const thisLabel = room.viewLabel || 'this view';
-  const refLabel = room.referenceViewLabel || 'the opposite view';
 
-  const oppositeViewInstruction = hasReferenceView
-    ? `OPPOSITE-WALL REFERENCE (CRITICAL):
-- IMAGE 1 is the REAL photo you must edit (${thisLabel}). STRICTLY preserve IMAGE 1's exact camera angle, room walls, doors, windows, ceiling, baseboards, radiators, and floor perspective.
-- IMAGE 2 is the already-finished makeover of the OPPOSITE side of this exact same room (${refLabel}). Do NOT copy IMAGE 2's camera angle or swap the room layout.
-- MATCH IMAGE 2's exact wall paint color, wood tones, upholstery fabrics, rug pattern/color, and overall style so both photos unmistakably belong to the same home.
-- DO NOT duplicate wall-anchored furniture from IMAGE 2 onto the opposite wall in IMAGE 1! For example, if a sofa or bed sits against the main wall in IMAGE 2, do NOT put a second sofa or bed against the opposite wall in IMAGE 1 — place only the opposite-side furniture (like a TV console, sideboard, dining chairs, desk, or clean entry wall) plus only the back, side, or edge of central floor pieces (rug, coffee table, dining table) that would realistically be seen from this angle.`
-    : '';
+  const contextInstruction =
+    contextPhotoCount > 0
+      ? `ADDITIONAL ROOM CONTEXT: ${contextPhotoCount === 1 ? 'The extra attached photo shows' : `The ${contextPhotoCount} extra attached photos show`} other angles of this SAME ${room.type.toLowerCase()}. Use ${contextPhotoCount === 1 ? 'it' : 'them'} ONLY to understand doorways, closets, radiators, adjacent walls, and overall room scale. Edit and output ONLY IMAGE 1 — keep IMAGE 1's exact camera angle, walls, doors, windows, ceiling, and floor.`
+      : '';
 
   const paintInstruction = appliedPaint
-    ? `WALL PAINT (MUST APPLY VISIBLY): Repaint ALL main visible wall surfaces in IMAGE 1 in this exact color — ${appliedPaint.name} (${appliedPaint.hex})${hasReferenceView ? ' — matching the exact wall tone shown in IMAGE 2' : ''} — using a realistic matte interior paint finish that follows the room's natural daylight, corners, and shadows. The wall color change MUST be clearly noticeable compared to IMAGE 1. Keep ceilings, baseboards, trim, doors, windows, radiators, and flooring in their original colors.`
+    ? `WALL PAINT (MUST APPLY VISIBLY): Repaint ALL main visible wall surfaces in IMAGE 1 in this exact color — ${appliedPaint.name} (${appliedPaint.hex}) — using a realistic matte interior paint finish that follows the room's natural daylight, corners, and shadows. The wall color change MUST be clearly noticeable compared to IMAGE 1. Keep ceilings, baseboards, trim, doors, windows, radiators, and flooring in their original colors.`
     : `WALL PAINT: STRICTLY PRESERVE the exact existing wall color, paint finish, baseboards, trim, and texture from IMAGE 1. Do NOT repaint or tint the walls.`;
 
   const hasRoomDims =
@@ -407,17 +387,15 @@ function buildBaseStagePrompt(args: {
 
   return [
     `TASK: Create a realistic edited photograph of IMAGE 1 with a cohesive, thoughtfully arranged ${room.type.toLowerCase()} makeover.`,
-    oppositeViewInstruction,
+    contextInstruction,
     passNote,
     paintInstruction,
     roomDimsLine,
     obstaclesLine,
     baseItemsSummaryText
-      ? hasReferenceView
-        ? `ITEMS FOR THIS SINGLE ROOM (PLACE ONLY WHAT BELONGS ON IMAGE 1'S SIDE, NO DUPLICATES FROM IMAGE 2):\n${baseItemsSummaryText}`
-        : `ITEMS IN THIS SINGLE ROOM LAYOUT:\n${baseItemsSummaryText}`
+      ? `ITEMS TO ARRANGE IN IMAGE 1:\n${baseItemsSummaryText}`
       : 'Keep the room uncluttered and ready for finishing touches.',
-    `STAGING GUIDANCE: Place items at realistic scale matching IMAGE 1's perspective. Place area rugs generously under main seating, dining tables, or beds. If IMAGE 1 contains existing clutter, boxes, or conflicting furniture where the selected pieces should sit, cleanly remove or replace it so the layout reads clearly.`,
+    `STAGING GUIDANCE: Place each item at realistic scale matching IMAGE 1's perspective. Place area rugs generously under main seating, dining tables, or beds. If IMAGE 1 contains existing clutter, boxes, or conflicting furniture where the selected pieces should sit, cleanly remove or replace it so the layout reads clearly.`,
     editNote ? `REQUESTED REVISION FROM RENTER (MUST APPLY): ${editNote}` : '',
     `REALISM: Grounded contact shadows beneath every leg, chair, table, sofa, and rug edge; natural lighting matching IMAGE 1's white balance. No text, labels, extra frames, or watermarks.`,
   ]
@@ -431,31 +409,29 @@ function buildFinishingTouchPrompt(args: {
   otherSoftLabels: string[];
   artworkLabels: string[];
   editNote?: string;
-  hasReferenceView: boolean;
 }): string {
-  const { room, curtainLabels, otherSoftLabels, artworkLabels, editNote, hasReferenceView } = args;
-  const refLabel = room.referenceViewLabel || 'the opposite view';
+  const { room, curtainLabels, otherSoftLabels, artworkLabels, editNote } = args;
 
   const directives: string[] = [];
   if (curtainLabels.length > 0) {
     directives.push(
-      `1. CURTAINS / DRAPES (HIGHEST PRIORITY — MUST BE UNMISTAKABLY VISIBLE IF THERE IS A WINDOW): Add ${curtainLabels.join(', ')} to EVERY visible window in IMAGE 1! Mount a simple matte black or brushed brass curtain rod 6–8 inches ABOVE the top frame of each visible window (extending 6–10 inches wider than the window on both sides). Hang FULL-LENGTH, softly pleated linen/woven fabric curtain panels reaching from the rod down to the floor on BOTH the left and right sides of each window, letting daylight shine between the open panels.${hasReferenceView ? ` Match the exact curtain fabric color and rod finish shown in IMAGE 2 (${refLabel}) if curtains appear there.` : ''} If IMAGE 1 has no window, do NOT invent one.`
+      `1. CURTAINS / DRAPES (HIGHEST PRIORITY — MUST BE UNMISTAKABLY VISIBLE IF THERE IS A WINDOW): Add ${curtainLabels.join(', ')} to EVERY visible window in IMAGE 1! Mount a simple matte black or brushed brass curtain rod 6–8 inches ABOVE the top frame of each visible window (extending 6–10 inches wider than the window on both sides). Hang FULL-LENGTH, softly pleated linen/woven fabric curtain panels reaching from the rod down to the floor on BOTH the left and right sides of each window, letting daylight shine between the open panels. If IMAGE 1 has no window, do NOT invent one.`
     );
   }
   if (otherSoftLabels.length > 0) {
     directives.push(
-      `2. SOFT FURNISHINGS (MUST BE CLEARLY VISIBLE): Add ${otherSoftLabels.join(', ')} naturally into IMAGE 1 where matching furniture sits — arrange plush throw pillows and a draped woven blanket visibly on any sofa, bed, or chair visible in this angle, and switch on any selected lamp gently with warm inviting light.${hasReferenceView ? ' Match the exact fabric palette and lamp style from IMAGE 2.' : ''}`
+      `2. SOFT FURNISHINGS (MUST BE CLEARLY VISIBLE): Add ${otherSoftLabels.join(', ')} naturally into IMAGE 1 where matching furniture sits — arrange plush throw pillows and a draped woven blanket visibly on any sofa, bed, or chair visible in this angle, and switch on any selected lamp gently with warm inviting light.`
     );
   }
   if (artworkLabels.length > 0) {
     directives.push(
-      `3. ARTWORK & MIRRORS (MUST BE CLEARLY VISIBLE): Hang or lean ${artworkLabels.join(', ')} prominently on open visible wall space in IMAGE 1 (at eye level or 6–8 inches above a sofa, bed, dining table, or console) with crisp wooden or matte frames and realistic wall contact shadows.${hasReferenceView ? ' Match frame wood/finish from IMAGE 2, and do NOT duplicate the exact same artwork piece that already hangs on the opposite wall in IMAGE 2.' : ''}`
+      `3. ARTWORK & MIRRORS (MUST BE CLEARLY VISIBLE): Hang or lean ${artworkLabels.join(', ')} prominently on open visible wall space in IMAGE 1 (at eye level or 6–8 inches above a sofa, bed, dining table, or console) with crisp wooden or matte frames and realistic wall contact shadows.`
     );
   }
 
   return [
     `TASK: This is the finishing-touch pass on IMAGE 1 (the already-furnished ${room.type.toLowerCase()} preview).`,
-    `STRICT LOCK: Keep IMAGE 1's EXACT camera angle, wall paint color, flooring, windows, doors, ceiling, rugs, and ALL furniture already in IMAGE 1 completely unchanged. Do NOT move, remove, duplicate, or restyle existing furniture.${hasReferenceView ? ` IMAGE 2 is only a style/color reference from the opposite wall (${refLabel}) — never copy IMAGE 2's layout.` : ''}`,
+    `STRICT LOCK: Keep IMAGE 1's EXACT camera angle, wall paint color, flooring, windows, doors, ceiling, rugs, and ALL furniture already in IMAGE 1 completely unchanged. Do NOT move, remove, duplicate, or restyle existing furniture.`,
     `ADD ONLY THESE FINISHING DETAILS (EVERY APPLICABLE ONE MUST APPEAR VISIBLY):\n${directives.join('\n\n')}`,
     editNote ? `RENTER NOTE: ${editNote}` : '',
     `REALISM: Match IMAGE 1's natural daylight, perspective, and white balance with soft folds, realistic fabric texture, rod brackets, and crisp wall/floor shadows. No text, labels, or watermarks.`,
@@ -467,7 +443,7 @@ function buildFinishingTouchPrompt(args: {
 async function runWithOpenRouter(args: {
   room: MakeoverRequestPayload['room'];
   primaryPhoto: { mimeType: string; data: string; fullUrl: string };
-  referencePhoto: { mimeType: string; data: string; fullUrl: string } | null;
+  contextPhotos: Array<{ mimeType: string; data: string; fullUrl: string; label?: string }>;
   aspectRatio: SupportedAspectRatio;
   baseItemsSummaryText: string;
   curtainLabels: string[];
@@ -503,20 +479,20 @@ async function runWithOpenRouter(args: {
     args.curtainLabels.length > 0 ||
     args.otherSoftLabels.length > 0 ||
     args.artworkLabels.length > 0;
-  const hasReferenceView = Boolean(args.referencePhoto);
 
   const callImageEdit = async (
     baseImageUrl: string,
     promptText: string,
     stageLabel: string,
-    timeoutMs: number
+    timeoutMs: number,
+    includeContextPhotos: boolean
   ): Promise<string> => {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
     try {
       console.log(`OpenRouter makeover ${stageLabel}:`, {
         imageModel,
-        hasReferenceView,
+        contextPhotoCount: includeContextPhotos ? args.contextPhotos.length : 0,
         aspectRatio: args.aspectRatio,
         allowPaint: args.room.allowPaint,
         appliedPaint: args.appliedPaint,
@@ -525,18 +501,21 @@ async function runWithOpenRouter(args: {
       const contentParts: Array<
         { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }
       > = [
-        { type: 'text', text: 'IMAGE 1 — ROOM PHOTO TO EDIT:' },
+        { type: 'text', text: 'IMAGE 1 — MAIN ROOM PHOTO TO EDIT:' },
         { type: 'image_url', image_url: { url: baseImageUrl } },
       ];
 
-      if (args.referencePhoto) {
-        contentParts.push(
-          {
-            type: 'text',
-            text: `IMAGE 2 — FINISHED MAKEOVER OF THE OPPOSITE WALL (${args.room.referenceViewLabel || 'View 1'}) FOR COLOR/STYLE MATCHING ONLY:`,
-          },
-          { type: 'image_url', image_url: { url: args.referencePhoto.fullUrl } }
-        );
+      if (includeContextPhotos) {
+        args.contextPhotos.forEach((ctxPhoto, idx) => {
+          const desc = ctxPhoto.label ? ` (${ctxPhoto.label})` : '';
+          contentParts.push(
+            {
+              type: 'text',
+              text: `CONTEXT PHOTO ${idx + 2}${desc} — EXTRA ANGLE OF THE SAME ROOM (CONTEXT ONLY, DO NOT EDIT OR OUTPUT):`,
+            },
+            { type: 'image_url', image_url: { url: ctxPhoto.fullUrl } }
+          );
+        });
       }
 
       contentParts.push({ type: 'text', text: promptText });
@@ -583,14 +562,15 @@ async function runWithOpenRouter(args: {
     appliedPaint: args.appliedPaint,
     editNote: args.editNote,
     hasFinishingPass,
-    hasReferenceView,
+    contextPhotoCount: args.contextPhotos.length,
   });
 
   const stageOneUrl = await callImageEdit(
     args.primaryPhoto.fullUrl,
     basePrompt,
     'pass-1-base',
-    hasFinishingPass ? 28_000 : 45_000
+    hasFinishingPass ? 28_000 : 45_000,
+    true
   );
 
   if (!hasFinishingPass) return stageOneUrl;
@@ -610,9 +590,8 @@ async function runWithOpenRouter(args: {
       otherSoftLabels: args.otherSoftLabels,
       artworkLabels: args.artworkLabels,
       editNote: args.editNote,
-      hasReferenceView,
     });
-    return await callImageEdit(stageOneUrl, finishPrompt, 'pass-2-curtains-art', 24_000);
+    return await callImageEdit(stageOneUrl, finishPrompt, 'pass-2-curtains-art', 24_000, false);
   } catch (finishErr) {
     console.warn('Pass 2 curtains/artwork pass failed, keeping Pass 1 result:', finishErr);
     return stageOneUrl;
@@ -622,7 +601,7 @@ async function runWithOpenRouter(args: {
 async function runWithGemini(args: {
   room: MakeoverRequestPayload['room'];
   primaryPhoto: { mimeType: string; data: string; fullUrl: string };
-  referencePhoto: { mimeType: string; data: string; fullUrl: string } | null;
+  contextPhotos: Array<{ mimeType: string; data: string; fullUrl: string; label?: string }>;
   aspectRatio: SupportedAspectRatio;
   baseItemsSummaryText: string;
   curtainLabels: string[];
@@ -637,31 +616,30 @@ async function runWithGemini(args: {
     args.curtainLabels.length > 0 ||
     args.otherSoftLabels.length > 0 ||
     args.artworkLabels.length > 0;
-  const hasReferenceView = Boolean(args.referencePhoto);
 
   const callGeminiEdit = async (
     basePhoto: { mimeType: string; data: string },
-    promptText: string
+    promptText: string,
+    includeContextPhotos: boolean
   ): Promise<string> => {
     const input: Array<
       { type: 'text'; text: string } | { type: 'image'; mime_type: string; data: string }
     > = [
-      { type: 'text', text: 'IMAGE 1 — ROOM PHOTO TO EDIT:' },
+      { type: 'text', text: 'IMAGE 1 — MAIN ROOM PHOTO TO EDIT:' },
       { type: 'image', mime_type: basePhoto.mimeType, data: basePhoto.data },
     ];
 
-    if (args.referencePhoto) {
-      input.push(
-        {
-          type: 'text',
-          text: `IMAGE 2 — FINISHED MAKEOVER OF THE OPPOSITE WALL (${args.room.referenceViewLabel || 'View 1'}) FOR COLOR/STYLE MATCHING ONLY:`,
-        },
-        {
-          type: 'image',
-          mime_type: args.referencePhoto.mimeType,
-          data: args.referencePhoto.data,
-        }
-      );
+    if (includeContextPhotos) {
+      args.contextPhotos.forEach((ctxPhoto, idx) => {
+        const desc = ctxPhoto.label ? ` (${ctxPhoto.label})` : '';
+        input.push(
+          {
+            type: 'text',
+            text: `CONTEXT PHOTO ${idx + 2}${desc} — EXTRA ANGLE OF THE SAME ROOM (CONTEXT ONLY, DO NOT EDIT OR OUTPUT):`,
+          },
+          { type: 'image', mime_type: ctxPhoto.mimeType, data: ctxPhoto.data }
+        );
+      });
     }
 
     input.push({ type: 'text', text: promptText });
@@ -689,10 +667,10 @@ async function runWithGemini(args: {
     appliedPaint: args.appliedPaint,
     editNote: args.editNote,
     hasFinishingPass,
-    hasReferenceView,
+    contextPhotoCount: args.contextPhotos.length,
   });
 
-  const stageOneUrl = await callGeminiEdit(args.primaryPhoto, basePrompt);
+  const stageOneUrl = await callGeminiEdit(args.primaryPhoto, basePrompt, true);
   if (!hasFinishingPass) return stageOneUrl;
 
   const parsedStageOne = parseDataUrl(stageOneUrl);
@@ -705,9 +683,8 @@ async function runWithGemini(args: {
       otherSoftLabels: args.otherSoftLabels,
       artworkLabels: args.artworkLabels,
       editNote: args.editNote,
-      hasReferenceView,
     });
-    return await callGeminiEdit(parsedStageOne, finishPrompt);
+    return await callGeminiEdit(parsedStageOne, finishPrompt, false);
   } catch (finishErr) {
     console.warn('Gemini Pass 2 curtains/artwork pass failed, keeping Pass 1 result:', finishErr);
     return stageOneUrl;
@@ -757,7 +734,17 @@ export async function handleMakeoverRequest(rawBody: unknown): Promise<MakeoverH
     ? room.paintColor ?? FALLBACK_DISTINCT_PAINT
     : null;
 
-  const referencePhoto = room.referenceViewUrl ? parseDataUrl(room.referenceViewUrl) : null;
+  const contextPhotos = room.photos
+    .slice(1, 3)
+    .map((p) => {
+      const parsed = parseDataUrl(p.dataUrl);
+      if (!parsed) return null;
+      return {
+        ...parsed,
+        label: typeof p.label === 'string' && p.label.trim() ? p.label.trim().slice(0, 40) : undefined,
+      };
+    })
+    .filter((p): p is { mimeType: string; data: string; fullUrl: string; label: string | undefined } => p !== null);
 
   const aspectRatio = pickClosestAspectRatio(room.photos[0].width, room.photos[0].height);
   const provider: 'openrouter' | 'gemini' = process.env.OPENROUTER_API_KEY?.trim()
@@ -770,7 +757,7 @@ export async function handleMakeoverRequest(rawBody: unknown): Promise<MakeoverH
         ? await runWithOpenRouter({
             room,
             primaryPhoto,
-            referencePhoto,
+            contextPhotos,
             aspectRatio,
             baseItemsSummaryText,
             curtainLabels: curtainItems.map((i) => i.label),
@@ -782,7 +769,7 @@ export async function handleMakeoverRequest(rawBody: unknown): Promise<MakeoverH
         : await runWithGemini({
             room,
             primaryPhoto,
-            referencePhoto,
+            contextPhotos,
             aspectRatio,
             baseItemsSummaryText,
             curtainLabels: curtainItems.map((i) => i.label),

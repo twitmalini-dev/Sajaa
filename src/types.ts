@@ -33,6 +33,7 @@ export interface RoomState {
   obstacles: ObstacleOption[];
   allowPaint: boolean;
   paintColor?: PaintColorChoice | null;
+  primaryPhotoId?: string;
   photos: RoomPhoto[];
 }
 
