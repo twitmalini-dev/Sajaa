@@ -27,6 +27,8 @@ export default function App() {
   const [view, setView] = useState<AppView>('home');
   const [studioStep, setStudioStep] = useState<StudioStep>(1);
   const [isGenerating, setIsGenerating] = useState(false);
+  const [isGeneratingSecondView, setIsGeneratingSecondView] = useState(false);
+  const [secondViewError, setSecondViewError] = useState<string | null>(null);
   const [generationError, setGenerationError] = useState<string | null>(null);
 
   // Persist draft automatically in browser localStorage under "sajaa_draft_v1"
@@ -79,30 +81,35 @@ export default function App() {
     setDraft((prev) => ({ ...prev, items: nextItems }));
   };
 
-  const runMakeover = async (
-    overrideRoom?: RoomState,
-    overrideItems?: BelongingItem[],
-    editNote?: string
-  ) => {
-    const roomToUse = overrideRoom ?? draft.room;
-    const itemsToUse = overrideItems ?? draft.items;
-    setView('studio');
-    setStudioStep(3);
-    setIsGenerating(true);
-    setGenerationError(null);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-
+  const requestSingleView = async (args: {
+    room: RoomState;
+    photoIndex: number;
+    items: BelongingItem[];
+    editNote?: string;
+    referenceViewUrl?: string;
+    referenceViewLabel?: string;
+  }): Promise<Partial<MakeoverResult> & { afterImageUrl: string }> => {
     const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), 140_000);
-
+    const timeoutId = window.setTimeout(() => controller.abort(), 90_000);
+    const targetPhoto = args.room.photos[args.photoIndex];
     try {
       const response = await fetch('/api/makeover', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          room: roomToUse,
-          items: itemsToUse,
-          ...(editNote?.trim() ? { editNote: editNote.trim() } : {}),
+          room: {
+            ...args.room,
+            viewLabel: targetPhoto.label?.trim() || `View ${args.photoIndex + 1}`,
+            ...(args.referenceViewUrl
+              ? {
+                  referenceViewUrl: args.referenceViewUrl,
+                  referenceViewLabel: args.referenceViewLabel || 'View 1',
+                }
+              : {}),
+            photos: [targetPhoto],
+          },
+          items: args.items,
+          ...(args.editNote?.trim() ? { editNote: args.editNote.trim() } : {}),
         }),
         signal: controller.signal,
       });
@@ -118,33 +125,135 @@ export default function App() {
         );
       }
 
-      // Compress returned makeover image slightly for reliable localStorage caching
-      let cachedAfterUrl = data.afterImageUrl;
+      return data as Partial<MakeoverResult> & { afterImageUrl: string };
+    } finally {
+      window.clearTimeout(timeoutId);
+    }
+  };
+
+  const runSecondView = async (
+    roomToUse: RoomState,
+    itemsToUse: BelongingItem[],
+    firstViewAfterUrl: string,
+    editNote?: string
+  ) => {
+    if (roomToUse.photos.length < 2) return;
+    setIsGeneratingSecondView(true);
+    setSecondViewError(null);
+    try {
+      let refDataUrl: string | undefined;
       try {
-        const compressed = await compressDataUrl(data.afterImageUrl, 1200, 0.8);
-        cachedAfterUrl = compressed.dataUrl;
+        const compressedRef = await compressDataUrl(firstViewAfterUrl, 960, 0.72);
+        refDataUrl = compressedRef.dataUrl;
+      } catch {
+        // Fallback: if recompressing fails (e.g. CORS external URL), proceed without inline ref
+        if (firstViewAfterUrl.startsWith('data:image/')) {
+          refDataUrl = firstViewAfterUrl;
+        }
+      }
+
+      const secondData = await requestSingleView({
+        room: roomToUse,
+        photoIndex: 1,
+        items: itemsToUse,
+        editNote,
+        referenceViewUrl: refDataUrl,
+        referenceViewLabel: roomToUse.photos[0].label?.trim() || 'View 1',
+      });
+
+      let secondAfterUrl = secondData.afterImageUrl;
+      try {
+        const compressed = await compressDataUrl(secondData.afterImageUrl, 1200, 0.8);
+        secondAfterUrl = compressed.dataUrl;
+      } catch {
+        // Keep original URL if recompression isn't needed or fails
+      }
+
+      setDraft((prev) => {
+        if (!prev.latestResult) return prev;
+        const viewTwoPhotoId = roomToUse.photos[1].id;
+        const existingViews = (prev.latestResult.afterViews ?? []).filter(
+          (v) => v.photoId !== viewTwoPhotoId
+        );
+        return {
+          ...prev,
+          latestResult: {
+            ...prev.latestResult,
+            afterViews: [
+              ...existingViews,
+              {
+                photoId: viewTwoPhotoId,
+                afterImageUrl: secondAfterUrl,
+              },
+            ],
+          },
+        };
+      });
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        setSecondViewError('View 2 took too long to finish. Click retry to generate just View 2.');
+      } else {
+        setSecondViewError(
+          err instanceof Error ? err.message : 'Could not finish View 2. Please try again.'
+        );
+      }
+    } finally {
+      setIsGeneratingSecondView(false);
+    }
+  };
+
+  const runMakeover = async (
+    overrideRoom?: RoomState,
+    overrideItems?: BelongingItem[],
+    editNote?: string
+  ) => {
+    const roomToUse = overrideRoom ?? draft.room;
+    const itemsToUse = overrideItems ?? draft.items;
+    setView('studio');
+    setStudioStep(3);
+    setIsGenerating(true);
+    setIsGeneratingSecondView(false);
+    setSecondViewError(null);
+    setGenerationError(null);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+
+    let firstViewAfterUrl = '';
+    try {
+      const firstData = await requestSingleView({
+        room: roomToUse,
+        photoIndex: 0,
+        items: itemsToUse,
+        editNote,
+      });
+
+      firstViewAfterUrl = firstData.afterImageUrl;
+      try {
+        const compressed = await compressDataUrl(firstData.afterImageUrl, 1200, 0.8);
+        firstViewAfterUrl = compressed.dataUrl;
       } catch {
         // Keep original dataUrl if recompression isn't needed or fails
       }
 
-      const cachedViews = [
-        { photoId: roomToUse.photos[0]?.id || 'photo_1', afterImageUrl: cachedAfterUrl },
-      ];
-
       const nextResult: MakeoverResult = {
-        afterImageUrl: cachedAfterUrl,
-        afterViews: cachedViews,
-        floorPlan: data.floorPlan ?? null,
-        placementTips: Array.isArray(data.placementTips) ? data.placementTips : [],
-        paintSuggestion: data.paintSuggestion ?? null,
-        artGuide: Array.isArray(data.artGuide) ? data.artGuide : [],
-        clearanceFlags: Array.isArray(data.clearanceFlags) ? data.clearanceFlags : [],
-        generatedAt: data.generatedAt || new Date().toISOString(),
-        generatedWithPaint: Boolean(data.generatedWithPaint),
+        afterImageUrl: firstViewAfterUrl,
+        afterViews: [
+          {
+            photoId: roomToUse.photos[0]?.id || 'photo_1',
+            afterImageUrl: firstViewAfterUrl,
+          },
+        ],
+        placementTips: Array.isArray(firstData.placementTips) ? firstData.placementTips : [],
+        paintSuggestion: firstData.paintSuggestion ?? null,
+        artGuide: Array.isArray(firstData.artGuide) ? firstData.artGuide : [],
+        clearanceFlags: Array.isArray(firstData.clearanceFlags) ? firstData.clearanceFlags : [],
+        generatedAt: firstData.generatedAt || new Date().toISOString(),
+        generatedWithPaint: Boolean(firstData.generatedWithPaint),
         usedItemPhotoCount:
-          typeof data.usedItemPhotoCount === 'number' ? data.usedItemPhotoCount : undefined,
-        usedItemPhotoLabels: Array.isArray(data.usedItemPhotoLabels)
-          ? data.usedItemPhotoLabels
+          typeof firstData.usedItemPhotoCount === 'number'
+            ? firstData.usedItemPhotoCount
+            : undefined,
+        usedItemPhotoLabels: Array.isArray(firstData.usedItemPhotoLabels)
+          ? firstData.usedItemPhotoLabels
           : undefined,
       };
 
@@ -166,10 +275,27 @@ export default function App() {
             : 'We could not finish your preview right now. Please try again.'
         );
       }
-    } finally {
-      window.clearTimeout(timeoutId);
       setIsGenerating(false);
+      return;
     }
+
+    setIsGenerating(false);
+
+    if (roomToUse.photos.length >= 2 && firstViewAfterUrl) {
+      await runSecondView(roomToUse, itemsToUse, firstViewAfterUrl, editNote);
+    }
+  };
+
+  const handleRetrySecondView = () => {
+    const firstPhotoId = draft.room.photos[0]?.id;
+    const firstViewUrl =
+      draft.latestResult?.afterViews?.find((v) => v.photoId === firstPhotoId)?.afterImageUrl ||
+      draft.latestResult?.afterImageUrl;
+    if (!firstViewUrl || draft.room.photos.length < 2) {
+      void runMakeover();
+      return;
+    }
+    void runSecondView(draft.room, draft.items, firstViewUrl);
   };
 
   const handleTogglePaintAndRegenerate = (nextAllowPaint: boolean) => {
@@ -194,6 +320,8 @@ export default function App() {
   const handleStartNewRoom = () => {
     clearDraft();
     setDraft(createEmptyDraft());
+    setIsGeneratingSecondView(false);
+    setSecondViewError(null);
     setGenerationError(null);
     setStudioStep(1);
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -259,6 +387,9 @@ export default function App() {
               items={draft.items}
               result={draft.latestResult}
               isGenerating={isGenerating}
+              isGeneratingSecondView={isGeneratingSecondView}
+              secondViewError={secondViewError}
+              onRetrySecondView={handleRetrySecondView}
               error={generationError}
               onTogglePaintAndRegenerate={handleTogglePaintAndRegenerate}
               onSelectPaintColor={handleSelectPaintColorAndRegenerate}

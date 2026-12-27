@@ -10,12 +10,10 @@ interface StepOneRoomProps {
   onNext: () => void;
 }
 
-const MAX_ROOM_PHOTOS = 4;
+const MAX_ROOM_PHOTOS = 2;
 const WALL_LABEL_PLACEHOLDERS = [
-  'e.g. Entry door side',
   'e.g. Window side',
-  'e.g. Left wall',
-  'e.g. Right wall',
+  'e.g. Entry door side',
 ];
 
 export function StepOneRoom({ room, onChange, onNext }: StepOneRoomProps) {
@@ -34,7 +32,7 @@ export function StepOneRoom({ room, onChange, onNext }: StepOneRoomProps) {
 
     const remainingSlots = MAX_ROOM_PHOTOS - room.photos.length;
     if (remainingSlots <= 0) {
-      setUploadError(`You can add up to ${MAX_ROOM_PHOTOS} photos (all 4 walls). Remove one to replace it.`);
+      setUploadError('You can add up to 2 opposite views of this room. Remove one to replace it.');
       return;
     }
 
@@ -189,11 +187,11 @@ export function StepOneRoom({ room, onChange, onNext }: StepOneRoomProps) {
                   {isProcessing
                     ? 'Preparing your photo…'
                     : room.photos.length === 0
-                    ? 'Drag & drop up to 4 room photos here'
-                    : `Add another wall view (${MAX_ROOM_PHOTOS - room.photos.length} left)`}
+                    ? 'Drag & drop 1–2 opposite room photos here'
+                    : 'Add the opposite view (optional)'}
                 </p>
                 <p className="text-[14px] text-charcoal-muted mt-1.5">
-                  Include opposite sides (like entry door, window, left &amp; right walls)
+                  Each photo is edited at full resolution — View 2 matches View 1’s paint &amp; finishes
                 </p>
               </div>
             )}
@@ -248,7 +246,7 @@ export function StepOneRoom({ room, onChange, onNext }: StepOneRoomProps) {
             )}
           </div>
           <p className="text-[13px] leading-relaxed text-charcoal-muted px-1">
-            Tip: View 1 is used for your main photo makeover (so pick the angle showing the main wall and window if you have one). Extra photo labels name the walls on your 2D floor plan.
+            Tip: Upload two opposite views (for example, the window side and the entry door side). Each photo is edited separately at full resolution—never stitched—with View 2 matching View 1’s paint color, curtains, fabrics, and finishes.
           </p>
         </div>
 

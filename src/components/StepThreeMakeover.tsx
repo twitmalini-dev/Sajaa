@@ -8,20 +8,17 @@ import {
 } from 'lucide-react';
 import { PAINT_SWATCHES } from '../lib/presets';
 import { formatFtIn } from '../lib/storage';
-import type {
-  BelongingItem,
-  MakeoverResult,
-  PaintColorChoice,
-  RoomState,
-} from '../types';
+import type { BelongingItem, MakeoverResult, PaintColorChoice, RoomState } from '../types';
 import { BeforeAfterSlider } from './BeforeAfterSlider';
-import { FloorPlanCard } from './FloorPlanCard';
 
 interface StepThreeMakeoverProps {
   room: RoomState;
   items: BelongingItem[];
   result: MakeoverResult | null;
   isGenerating: boolean;
+  isGeneratingSecondView?: boolean;
+  secondViewError?: string | null;
+  onRetrySecondView?: () => void;
   error: string | null;
   onTogglePaintAndRegenerate: (nextAllowPaint: boolean) => void;
   onSelectPaintColor: (paintColor: PaintColorChoice | null) => void;
@@ -44,6 +41,9 @@ export function StepThreeMakeover({
   items,
   result,
   isGenerating,
+  isGeneratingSecondView = false,
+  secondViewError = null,
+  onRetrySecondView,
   error,
   onTogglePaintAndRegenerate,
   onSelectPaintColor,
@@ -103,8 +103,14 @@ export function StepThreeMakeover({
             {LOADING_MESSAGES[messageIdx]}
           </h1>
           <p className="mt-4 text-[15px] leading-relaxed text-charcoal-muted max-w-[44ch] mx-auto">
-            We’re arranging your {room.type.toLowerCase()}
-            {hasRoomDims ? ` (${roomDimsDisplay})` : ''}, mapping all 4 walls on your 2D floor plan, and hanging finishing touches. This usually takes 20–40 seconds.
+            We’re arranging{' '}
+            {room.photos.length > 1
+              ? `${room.photos[0]?.label?.trim() || 'View 1'} of your ${room.type.toLowerCase()} first`
+              : `your ${room.type.toLowerCase()}`}
+            {hasRoomDims ? ` (${roomDimsDisplay})` : ''} and hanging finishing touches.
+            {room.photos.length > 1
+              ? ' View 2 will follow at full resolution right after.'
+              : ' This usually takes 20–40 seconds.'}
           </p>
         </div>
       </section>
@@ -233,16 +239,107 @@ export function StepThreeMakeover({
         </div>
       </div>
 
-      {/* CORE FEATURE: Single consistent photo makeover + exact 2D floor plan */}
+      {/* CORE FEATURE: Two separate full-resolution opposite before/after views (never stitched) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-9 items-start mb-10">
-        {/* Left: Main Before / After Slider */}
-        <div className="lg:col-span-7 space-y-4">
-          <BeforeAfterSlider
-            beforeUrl={primaryPhotoUrl}
-            afterUrl={result.afterImageUrl}
-            beforeAlt={`Your original ${room.type.toLowerCase()} photo`}
-            afterAlt={`Your rearranged ${room.type.toLowerCase()} preview`}
-          />
+        {/* Left: Before / After Slider(s) */}
+        <div className="lg:col-span-8 space-y-5">
+          <div
+            className={`grid gap-5 ${
+              room.photos.length > 1 ? 'grid-cols-1 md:grid-cols-2' : 'grid-cols-1'
+            }`}
+          >
+            {room.photos.slice(0, 2).map((photo, index) => {
+              const viewTitle = photo.label?.trim() || `View ${index + 1}`;
+              const viewData = result.afterViews?.find((v) => v.photoId === photo.id);
+              const matchedAfterUrl =
+                viewData?.afterImageUrl || (index === 0 ? result.afterImageUrl : '');
+              const matchedBeforeUrl = photo.dataUrl || viewData?.beforeImageUrl || primaryPhotoUrl;
+
+              if (index === 1 && isGeneratingSecondView) {
+                return (
+                  <div key={photo.id} className="space-y-2">
+                    <p className="text-[13px] font-semibold text-charcoal">
+                      {viewTitle}
+                      <span className="font-normal text-charcoal-muted"> · 2 of 2</span>
+                    </p>
+                    <div className="relative aspect-[4/3] rounded-[14px] overflow-hidden border border-sand-border bg-oatmeal/50 flex flex-col items-center justify-center p-6 text-center shadow-warm-soft">
+                      <img
+                        src={photo.dataUrl}
+                        alt={viewTitle}
+                        referrerPolicy="no-referrer"
+                        className="absolute inset-0 w-full h-full object-cover opacity-25"
+                      />
+                      <div className="relative z-10 bg-ivory/95 border border-sand-border rounded-[12px] px-5 py-4 shadow-warm-soft space-y-2 max-w-[260px]">
+                        <RefreshCw
+                          className="w-5 h-5 text-sage mx-auto animate-spin"
+                          aria-hidden="true"
+                        />
+                        <p className="text-[14px] font-medium text-charcoal">
+                          Styling {viewTitle}…
+                        </p>
+                        <p className="text-[12px] text-charcoal-muted">
+                          Matching View 1’s paint, fabrics, and finishes at full resolution.
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                );
+              }
+
+              if (!matchedAfterUrl) {
+                return (
+                  <div
+                    key={photo.id}
+                    className="bg-ivory border border-sand-border rounded-[16px] p-4 space-y-3 shadow-warm-soft"
+                  >
+                    <div className="flex items-center justify-between gap-3">
+                      <p className="text-[13px] font-semibold text-charcoal">{viewTitle}</p>
+                      <button
+                        type="button"
+                        onClick={onRetrySecondView ?? onRegenerate}
+                        className="text-[12px] font-medium text-sage hover:text-sage-hover underline cursor-pointer"
+                      >
+                        {secondViewError ? 'Retry View 2' : 'Generate View 2'}
+                      </button>
+                    </div>
+                    {secondViewError && (
+                      <p role="alert" className="text-[12px] text-terracotta-deep">
+                        {secondViewError}
+                      </p>
+                    )}
+                    <img
+                      src={photo.dataUrl}
+                      alt={viewTitle}
+                      referrerPolicy="no-referrer"
+                      className="w-full aspect-[4/3] rounded-[10px] object-cover border border-sand-border"
+                    />
+                  </div>
+                );
+              }
+
+              return (
+                <div key={photo.id} className="space-y-2">
+                  {(room.photos.length > 1 || photo.label?.trim()) && (
+                    <p className="text-[13px] font-semibold text-charcoal">
+                      {viewTitle}
+                      {room.photos.length > 1 && (
+                        <span className="font-normal text-charcoal-muted">
+                          {' '}
+                          · {index + 1} of 2
+                        </span>
+                      )}
+                    </p>
+                  )}
+                  <BeforeAfterSlider
+                    beforeUrl={matchedBeforeUrl}
+                    afterUrl={matchedAfterUrl}
+                    beforeAlt={`${viewTitle}: your original ${room.type.toLowerCase()} photo`}
+                    afterAlt={`${viewTitle}: your rearranged ${room.type.toLowerCase()} preview`}
+                  />
+                </div>
+              );
+            })}
+          </div>
 
           {/* Direct edit request form */}
           <form
@@ -286,12 +383,8 @@ export function StepThreeMakeover({
           </form>
         </div>
 
-        {/* Right: Exact 2D floor plan + wall paint controls */}
-        <div className="lg:col-span-5 space-y-5">
-          {result.floorPlan && (
-            <FloorPlanCard room={room} floorPlan={result.floorPlan} />
-          )}
-
+        {/* Right: Clean wall paint controls */}
+        <div className="lg:col-span-4 space-y-5">
           <div className="bg-ivory border border-sand-border rounded-[16px] p-6 shadow-warm-soft space-y-5">
           <div className="flex items-center justify-between gap-4">
             <div className="space-y-0.5">
